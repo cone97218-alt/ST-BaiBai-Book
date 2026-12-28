@@ -515,7 +515,7 @@ describe.each(['automatic', 'manual'] as const)('compression audit output (%s)',
     expect(messages.at(-2)?.content).toContain('[2] ');
     expect(messages.at(-2)?.content).not.toMatch(/\[M\d+-P\d+\]/);
     expect(messages.at(-3)?.content).not.toContain(sourceText);
-    expect(messages.at(-3)?.content).toContain(COMPOSITION_HEADING);
+    expect(messages.at(-3)?.content).toContain('一、成文顺序');
     expect(messages.at(-2)?.content).not.toContain('【输出要求】');
     expect(messages.at(-2)?.content).not.toContain(SOURCE_HINTS_HEADER);
     expect(messages.map(m => m.content).join('\n').split(SUMMARY_OUTPUT_PROTOCOL)).toHaveLength(2);
