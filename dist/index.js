@@ -254,6 +254,7 @@ summary 是事件记忆，记录具体言行、条件与后果。\r
 \r
 【输出结构】\r
 \r
+\`\`\`json\r
 {\r
   "summary": "本轮剧情摘要，见【摘要】。",\r
   "stateChanges": ["location", "locationPath", "protagonist", "sceneFocus", "items", "scenes", "npcs", "plans", "lifeDetails", "vars"],\r
@@ -290,6 +291,7 @@ summary 是事件记忆，记录具体言行、条件与后果。\r
     "resolve": [{ "id": "p1", "outcome": "done|cancelled|failed", "reason": "实际结果或替代/撤销依据，时间与款项以原文写明为限" }]\r
   }{{lifedetails_field}}{{vars_field}}\r
 }\r
+\`\`\`\r
 \r
 【摘要】\r
 \r

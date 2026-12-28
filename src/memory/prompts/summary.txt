@@ -79,6 +79,7 @@ summary 是事件记忆，记录具体言行、条件与后果。
 
 【输出结构】
 
+```json
 {
   "summary": "本轮剧情摘要，见【摘要】。",
   "stateChanges": ["location", "locationPath", "protagonist", "sceneFocus", "items", "scenes", "npcs", "plans", "lifeDetails", "vars"],
@@ -115,6 +116,7 @@ summary 是事件记忆，记录具体言行、条件与后果。
     "resolve": [{ "id": "p1", "outcome": "done|cancelled|failed", "reason": "实际结果或替代/撤销依据，时间与款项以原文写明为限" }]
   }{{lifedetails_field}}{{vars_field}}
 }
+```
 
 【摘要】
 
