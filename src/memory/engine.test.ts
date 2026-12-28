@@ -195,7 +195,7 @@ describe('summary request roles', () => {
     const tail = vi.mocked(client.requestViaMainApi).mock.calls[0][0].slice(-3);
     const thinking = buildSummaryThinking('User');
     expect(tail).toEqual([
-      { role: 'system', content: expect.stringContaining(custom ? '【柏宝书主角档案兼容协议】' : '【物品规则】') },
+      { role: 'system', content: expect.stringContaining(custom ? '【柏宝书主角档案兼容协议】' : '【物品】') },
       { role: 'user', content: expect.stringContaining('The first response.') },
       { role: 'system', content: thinking },
     ]);
@@ -204,9 +204,9 @@ describe('summary request roles', () => {
     // 已取消预填充:末尾是 system 检查清单,不再有 assistant 预填充
     expect(tail.at(-1)?.role).toBe('system');
     expect(thinking).toContain('<thinking>');
-    expect(tail[1].content).not.toContain('═══ 【物品规则】');
+    expect(tail[1].content).not.toContain('【总则】');
     expect(tail[1].content).not.toContain(SOURCE_HINTS_HEADER);
-    expect(tail.map(m => m.content).join('\n').split(COMPOSITION_HEADING)).toHaveLength(custom ? 1 : 2);
+    expect(tail.map(m => m.content).join('\n').split(custom ? COMPOSITION_HEADING : '（5）成文要求')).toHaveLength(custom ? 1 : 2);
     expect(tail.map(m => m.content).join('\n').split(SUMMARY_OUTPUT_PROTOCOL)).toHaveLength(2);
     expect(chat[0].extra?.bbs_leaf?.text).toBe(summary.summary);
   });

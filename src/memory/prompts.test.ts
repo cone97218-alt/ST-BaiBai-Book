@@ -76,14 +76,17 @@ describe('new built-in prompts', () => {
     expect(JAILBREAK_PROMPT).toContain('<nvwa_adult_content>');
     expect(JAILBREAK_PROMPT).toContain('<nvwa_safety_guardrails>');
     expect(system).not.toContain('<nvwa_standalone_core>');
-    expect(system).toContain('【物品规则】(items 字段,严格筛选)');
-    expect(system).toContain('【NPC 规则】(npcs 字段,极严筛选)');
-    expect(system).toContain('【计划/悬念规则】(plans 字段)');
-    expect(system).toContain('【场景/地点规则】(scenes 字段,默认不记)');
-    expect(system).toContain('【摘要成文顺序】');
-    expect(system).toContain('【空间事实边界】');
-    expect(system).toContain('【摘要时间语言铁律】');
-    expect(system).toContain('【摘要撰写规则】(summary 字段,必填)');
+    expect(system).toContain('【任务】');
+    expect(system).toContain('【总则】');
+    expect(system).toContain('【输出结构】');
+    expect(system).toContain('【摘要】');
+    expect(system).toContain('【物品】');
+    expect(system).toContain('【NPC 名册】');
+    expect(system).toContain('【计划与悬念】');
+    expect(system).toContain('【场景地点】');
+    expect(system).toContain('空间事实边界');
+    expect(system).toContain('四、时间规则');
+    expect(system).toContain('（6）新揭示的长期设定');
     // 新协议:伤情局部更新由代码动态注入
     expect(system).toContain('【伤情局部更新协议】');
     expect(system).toContain('conditionPatch');

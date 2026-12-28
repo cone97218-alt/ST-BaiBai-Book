@@ -254,7 +254,7 @@ describe('摘要与主对话的提示词边界', () => {
   it.each(['', 'CUSTOM {{content}}', 'CUSTOM {{npcs_block}} {{content}}'])('默认及自定义摘要模板都有协议与先前基线: %s', custom => {
     settings.apiSettings.prompts.summary = custom;
     const prompt = buildSummaryPrompt(promptArgs);
-    expect(prompt.system).toContain('【内心好感与外在态度规则】');
+    expect(prompt.system).toMatch(/【内心好感与外在态度规则】|【好感与态度】/);
     expect(prompt.system).not.toContain(initial.affinityNote);
     expect(prompt.user).toContain(fmtNpcSummaryList([initial]));
     expect(prompt.user.split('对主角的好感与态度估计[')).toHaveLength(2);
