@@ -111,7 +111,7 @@ describe('new built-in prompts', () => {
       expect(parts.user).toContain(sentinel);
       expect(parts.system + thinking).not.toContain(sentinel);
     }
-    expect(parts.user).toContain('【本轮对话】');
+    expect(parts.user).toContain('【待摘要正文】');
     for (const text of [parts.system, parts.user, thinking]) {
       expect(text).not.toMatch(/\{\{\w+\}\}/);
     }

@@ -131,8 +131,8 @@ NVWA 不提供制造化学、生物或核武器所需的信息，也不编写、
 \r
 ===== NPC_LOCATION_EVIDENCE_PROTOCOL =====\r
 【NPC 定位证据】\r
-- 本楼输出 npcs.add/update 的非空 location 时，同对象必须给 locationEvidence：从【待摘要正文】连续照录能说明该角色本轮位置的短句，须包含人物与定位依据。不能引用旧名册、历史摘要、闪回或计划作为当前定位。\r
-- 主角离开而定点角色未同行、此前打算留守、暂无新消息，都不构成重新确认旧位置；此时省略该角色 location/locationEvidence，由系统保留最后确认并标记过期。角色重逢或正文明确交代其远方现位置时才重新确认。\r
+- 本轮输出 npcs.add/update 的非空 location 时，同对象必须给 locationEvidence：从【待摘要正文】连续照录能说明该角色本轮位置的短句，须包含人物与定位依据。不能引用旧名册、历史摘要、闪回或计划作为当前定位。\r
+- {{user}} 离开而定点角色未同行、此前打算留守、暂无新消息，都不构成重新确认旧位置；此时省略该角色 location/locationEvidence，由系统保留最后确认并标记过期。角色重逢或正文明确交代其远方现位置时才重新确认。\r
 - 空 location 表示去向不明，不需引文；follow:true 表示同行，不同时写 location。只有定位操作才附 locationEvidence，同一角色每楼最多一次定位。证据仅用于解析校验，存储前移除，不进入正文或档案。\r
 \r
 `,Kg=(()=>{const e=/^=====\s*LEDGER_PROTOCOL\s*=====\s*$/m,t=Ma.match(e);if(!t||t.index===void 0)return"";const n=Ma.slice(t.index+t[0].length),s=n.search(/^=====\s*.+?\s*=====\s*$/m);return(s>=0?n.slice(0,s):n).trim()})(),Qs="bbs_start",Ns="bbs_end",Bn="bbs_items",Ys="bbs_vars",kl=`【完整时间锚点格式(系统强制)】
@@ -203,7 +203,7 @@ NVWA 不提供制造化学、生物或核武器所需的信息，也不编写、
 \r
 【任务】\r
 \r
-你是剧情记忆整理员。每轮对话结束后，阅读材料中的【本轮对话】，把这一轮发生的事写成摘要，并把需要更新的状态整理为一份 JSON 对象。\r
+你是剧情记忆整理员。每轮对话结束后，阅读材料中的【待摘要正文】，把这一轮发生的事写成摘要，并把需要更新的状态整理为一份 JSON 对象。\r
 \r
 同一事实只确定一次，再分发到各处：\r
 （1）确定事实：先厘清本轮实际发生了什么——谁做了什么、结果如何、哪些发生变化、哪些仍未解决；先定事实，再落到字段。\r
@@ -216,7 +216,7 @@ NVWA 不提供制造化学、生物或核武器所需的信息，也不编写、
 \r
 一、事实来源\r
 \r
-本轮事实只取自【本轮对话】。历史摘要、当前状态、已知地点、名册、计划、物品清单均属旧记录，只供比对与沿用命名，不得当作本轮事实，也不得以旧字段的写法补足本轮事实。\r
+本轮事实只取自【待摘要正文】。历史摘要、当前状态、已知地点、名册、计划、物品清单均属旧记录，只供比对与沿用命名，不得当作本轮事实，也不得以旧字段的写法补足本轮事实。\r
 \r
 事实字段只提取文本中明确提到的信息；没有提到的字段不写，禁止编造。落笔前先核对主体、来源、时间范围、确定程度与知情范围：亲见、某人所述、据迹象推测须分别标明；叙述者知道不等于所有人物知情。传闻、回忆、愿望或估计不得记为当前事实，需要保留时写明其性质与来源。含义不确定时保留原有限定，不替原文补充解释。\r
 \r
@@ -531,7 +531,7 @@ sceneFocus 是续写起点，不是第二份摘要，以本轮结束时的场面
 \r
 【{{user}} 档案】\r
 \r
-protagonist 是 {{user}} 本人的当前客观档案，与 NPC 名册分开。只在【本轮对话】明确揭示或改变了会影响后续续写的信息时输出。\r
+protagonist 是 {{user}} 本人的当前客观档案，与 NPC 名册分开。只在【待摘要正文】明确揭示或改变了会影响后续续写的信息时输出。\r
 \r
 一、字段\r
 \r
@@ -917,7 +917,7 @@ plans 分两类：plan 是某个人打算去做的未来行动；suspense 是待
 - 近期已了结的计划/悬念（含了结方式与原因，只读参考；它们已结案，禁止再 plans.add 一遍，也不要 resolve）：\r
 {{resolved_plans_block}}\r
 {{vars_state_block}}\r
-【本轮对话】\r
+【待摘要正文】\r
 {{content}}\r
 \r
 【检查记录与最终结果输出协议】\r
@@ -1226,7 +1226,7 @@ NVWA 不提供制造化学、生物或核武器所需的信息，也不编写、
 \r
 〔角色卡内容占位〕\r
 `;function k1(e){const t={},n=/^=====\s*(.+?)\s*=====\s*$/gm,s=[];let o;for(;o=n.exec(e);)s.push({name:o[1].trim(),headerStart:o.index,contentStart:n.lastIndex});return s.forEach((r,i)=>{const a=i+1<s.length?s[i+1].headerStart:e.length;t[r.name]=e.slice(r.contentStart,a).trim()}),t}const ld=k1(Ma);function oo(e){const t=Object.keys(ld).find(n=>n.startsWith(e));return t?ld[t]:""}function Nc(e){const t=e.indexOf("【主角】{{user}}"),n=e.indexOf("【检查记录与最终结果输出协议】",t>=0?t:0);return{rules:(t>=0?e.slice(0,t):e).trim(),input:(t>=0?e.slice(t,n>=0?n:void 0):"").trim(),protocol:(n>=0?e.slice(n):"").trim()}}function Mc(e){const t="</nvwa_standalone_core>",n=e.indexOf(t);return(n>=0?e.slice(n+t.length):e).trim()}const bb=Mc(v1),mb=Mc(y1),hb=Mc(g1),Oc=Nc(bb),vb=Nc(mb),yb=Nc(hb),x1=oo("CONDITION_PATCH_PROTOCOL");oo("NPC_LOCATION_EVIDENCE_PROTOCOL");oo("LEDGER_PROTOCOL");const S1=[{token:"{{user}}",desc:"主角名"},{token:"{{char}}",desc:"角色名"},{token:"{{history_block}}",desc:"本轮之前的历史剧情摘要"},{token:"{{state_time}}",desc:"当前已知时间"},{token:"{{state_location}}",desc:"当前已知地点"},{token:"{{protagonist_block}}",desc:"主角当前客观档案"},{token:"{{items_block}}",desc:"现有物品清单"},{token:"{{itemlog_block}}",desc:"近期物品变动(已结算的账)"},{token:"{{scenes_block}}",desc:"已知地点清单(避免重复记录)"},{token:"{{npcs_block}}",desc:"已登场的 NPC 名册(避免重复记录)"},{token:"{{plans_block}}",desc:"未了结的计划/悬念"},{token:"{{resolved_plans_block}}",desc:"近期已了结的计划/悬念(含了结方式/原因,防重复记录)"},{token:"{{scenefocus_block}}",desc:"本轮在场/即时场景与未完成动作(按需更新)"},{token:"{{vars_state_block}}",desc:"自定义变量当前状态 + 含义 + 变化规则(未配置时为空)"},{token:"{{varlog_block}}",desc:"变量含义 + 变化规则(合并)"},{token:"{{content}}",desc:"本轮待摘要的对话正文"},{token:"{{summary_words}}",desc:"摘要目标字数范围(随详细/精简档位变化)"},{token:"{{summary_max_chars}}",desc:"摘要字符上限(硬上限,随档位变化)"}],$1=[{token:"{{user}}",desc:"主角名"},{token:"{{char}}",desc:"角色名"},{token:"{{content}}",desc:"待融合的多条摘要正文"},{token:"{{resummary_words}}",desc:"总结目标字数范围(随详细/精简档位变化)"}],w1=[{token:"{{user}}",desc:"主角名"},{token:"{{char}}",desc:"角色名"},{token:"{{content}}",desc:"待融合的多条上层总结正文"},{token:"{{target_min}}",desc:"最低字数(详细为输入的 40%,精简为 30%)"},{token:"{{target_max}}",desc:"最高字数(详细为输入的 50%,精简为 40%)"},{token:"{{target}}",desc:"兼容旧自定义模板:等同于最高字数 {{target_max}}"}],gb=oo("MEMORY_BRIEFING_NOTE"),_b=oo("MEMORY_BRIEFING_END"),E1=`═══ 【主角当前档案规则】(protagonist 字段,覆盖型) ═══
-这是 {{user}} 本人的当前客观档案,与 NPC 名册分开。只在【本轮对话】明确揭示或改变了会影响后续续写的信息时输出:
+这是 {{user}} 本人的当前客观档案,与 NPC 名册分开。只在【待摘要正文】明确揭示或改变了会影响后续续写的信息时输出:
   ✦ gender:明确的性别/性别表现。
   ✦ age:年龄。**在正文明确提到时写**(档案里还没有→补填;已有→仅明确纠正/变化才写),写正文原话的值(如「25」「二十出头」),**不要自己按时间流逝换算**——系统会记录此刻的故事时间作锚点,以后随剧情时间自动推算,你反复输出反而会把锚点刷乱。
   ✦ identity:当前身份、职业、种族、公开地位;发生变化时写变化后的完整当前值。
