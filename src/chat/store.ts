@@ -619,25 +619,19 @@ async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
       const clean = split.content;
       const hasPatch = patch.changes.length > 0;
       if (hasPatch) placeholder.settingsProposal = { changes: patch.changes };
-      // AI 建议的本会话世界书范围:不额外请求,直接应用到当前会话
+      // AI 建议的本会话世界书范围:不自动应用,存成待确认项,由用户弹窗勾选确认
       if (pick.keep !== null && apiSettings.chatAutoPickWorldbook) {
         try {
           if (pick.keep === 'all') {
-            delete session.worldbookFilter;
-            await saveChatState();
-            toast('AI 已恢复本会话的全部世界书条目', 'info');
+            placeholder.worldbookPick = { keep: 'all', reason: pick.reason };
           } else {
             const dump = await readFullWorldbooks();
             const validSet = new Set(dump.entries.map(e => worldbookEntryKey(e.world, e.name)));
             const valid = pick.keep.filter(k => validSet.has(k));
-            if (valid.length) {
-              session.worldbookFilter = valid;
-              await saveChatState();
-              toast(`AI 已将本会话世界书范围调整为 ${valid.length} 条`, 'info');
-            }
+            if (valid.length) placeholder.worldbookPick = { keep: valid, reason: pick.reason };
           }
         } catch {
-          /* 应用失败不影响回复 */
+          /* 校验失败不影响回复 */
         }
       }
       if (mode === 'free') {
@@ -797,6 +791,24 @@ export async function setItemCarry(mode: ChatMode, id: string, keys: string[]): 
   else delete found.item.carryKeys;
   await saveChatState();
   return true;
+}
+
+/** 应用 AI 建议的世界书范围(用户弹窗确认后调用):keys 为 null 表示恢复全部 */
+export async function applyWorldbookPick(mode: ChatMode, id: string, keys: string[] | null): Promise<boolean> {
+  const found = findItem(id);
+  if (!found) return false;
+  await setSessionWorldbookFilter(mode, keys);
+  found.item.worldbookPick = { ...(found.item.worldbookPick ?? { keep: keys ?? 'all', reason: '' }), applied: true, dismissed: false };
+  await saveChatState();
+  return true;
+}
+
+/** 用户忽略 AI 的世界书范围建议 */
+export async function dismissWorldbookPick(mode: ChatMode, id: string): Promise<void> {
+  const found = findItem(id);
+  if (!found?.item.worldbookPick) return;
+  found.item.worldbookPick.dismissed = true;
+  await saveChatState();
 }
 
 /** 设置当前会话的世界书条目勾选;传 null = 全部(不筛选) */

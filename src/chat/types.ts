@@ -64,6 +64,17 @@ export interface SettingsChangeItem {
   reason?: string;
 }
 
+export interface WorldbookPickProposal {
+  /** 建议保留的条目键(世界书::条目名);'all' 表示恢复全部 */
+  keep: string[] | 'all';
+  /** 模型给的理由 */
+  reason: string;
+  /** 用户已确认应用 */
+  applied?: boolean;
+  /** 用户已忽略 */
+  dismissed?: boolean;
+}
+
 export interface SettingsProposal {
   changes: SettingsChangeItem[];
   applied?: boolean;
@@ -84,6 +95,8 @@ export interface ChatItem {
   reasoning?: string;
   proposal?: CorrectionProposal;
   settingsProposal?: SettingsProposal;
+  /** AI 建议的本会话世界书范围(需用户弹窗勾选确认,不自动应用) */
+  worldbookPick?: WorldbookPickProposal;
   init?: InitResult;
   initApplied?: { rule?: boolean; vars?: boolean; worldbook?: boolean };
   /** 世界书逐条写回状态:键为 世界书::条目 */

@@ -19,10 +19,12 @@ import {
   applyInitVars,
   applyInitWorldbook,
   applySettingsProposal,
+  applyWorldbookPick,
   chatState,
   currentSessionItems,
   deleteMessage,
   deleteSession,
+  dismissWorldbookPick,
   editAndRegenerate,
   editInitRule,
   editInitVars,
@@ -588,6 +590,64 @@ const carriedCount = computed(() =>
   items.value.reduce((n, i) => n + (i.role === 'assistant' ? i.carryKeys?.length ?? 0 : 0), 0),
 );
 
+/* ============ AI 建议调整世界书范围(弹窗勾选确认,不自动应用) ============ */
+const wbPickModalItem = ref<ChatItem | null>(null);
+const wbPickDraft = reactive<Record<string, boolean>>({});
+const wbPickOpened = new Set<string>();
+function wbPickKeys(item: ChatItem): string[] {
+  const p = item.worldbookPick;
+  return !p || p.keep === 'all' ? [] : p.keep;
+}
+function wbPickKeyLabel(key: string): string {
+  const i = key.indexOf('::');
+  return i > 0 ? `${key.slice(0, i)} › ${key.slice(i + 2)}` : key;
+}
+function openWbPickModal(item: ChatItem): void {
+  if (!item.worldbookPick || item.worldbookPick.applied) return;
+  wbPickModalItem.value = item;
+  for (const k of Object.keys(wbPickDraft)) delete wbPickDraft[k];
+  for (const k of wbPickKeys(item)) wbPickDraft[k] = true;
+}
+function closeWbPickModal(): void {
+  const item = wbPickModalItem.value;
+  wbPickModalItem.value = null;
+  if (item?.worldbookPick && !item.worldbookPick.applied && !item.worldbookPick.dismissed) {
+    void dismissWorldbookPick(chatState.mode, item.id);
+  }
+}
+async function confirmWbPick(): Promise<void> {
+  const item = wbPickModalItem.value;
+  const p = item?.worldbookPick;
+  if (!item || !p) return;
+  let keys: string[] | null;
+  if (p.keep === 'all') {
+    keys = null;
+  } else {
+    const sel = p.keep.filter(k => wbPickDraft[k] !== false);
+    if (!sel.length) {
+      toast('至少保留一条，或者点取消', 'error');
+      return;
+    }
+    keys = sel;
+  }
+  await applyWorldbookPick(chatState.mode, item.id, keys);
+  wbPickModalItem.value = null;
+  scheduleTokenEstimate();
+  toast(keys === null ? '已恢复本会话的全部世界书条目' : `已应用：本会话世界书范围 ${keys.length} 条`, 'success');
+}
+// 生成结束后如果 AI 给了范围建议,自动弹窗让用户勾选
+watch(
+  () => chatState.streamingId,
+  (now, before) => {
+    if (!before || now) return;
+    const last = [...items.value].reverse().find(i => i.role === 'assistant');
+    if (last?.worldbookPick && !last.worldbookPick.applied && !last.worldbookPick.dismissed && !wbPickOpened.has(last.id)) {
+      wbPickOpened.add(last.id);
+      openWbPickModal(last);
+    }
+  },
+);
+
 /* ============ 展示 ============ */
 function formatInitVars(vars: InitVars): string {
   const parts: string[] = [];
@@ -1071,6 +1131,28 @@ watch(
               </div>
             </div>
 
+            <div v-if="item.worldbookPick" class="bbs-chat-settings-proposal bbs-chat-wbpick-card">
+              <div class="bbs-chat-settings-title">AI 建议调整世界书范围</div>
+              <p v-if="item.worldbookPick.reason" class="bbs-chat-wbpick-reason">{{ item.worldbookPick.reason }}</p>
+              <p class="bbs-chat-wbpick-sum">
+                <template v-if="item.worldbookPick.keep === 'all'">建议恢复本会话的全部世界书条目</template>
+                <template v-else>
+                  建议本会话保留 {{ item.worldbookPick.keep.length }} 条：{{ item.worldbookPick.keep.slice(0, 6).map(wbPickKeyLabel).join('、') }}{{ item.worldbookPick.keep.length > 6 ? '…' : '' }}
+                </template>
+              </p>
+              <div class="bbs-chat-init-actions">
+                <template v-if="item.worldbookPick.applied">
+                  <span class="bbs-chat-applied">已应用</span>
+                </template>
+                <template v-else-if="item.worldbookPick.dismissed">
+                  <span class="bbs-chat-wbpick-muted">已忽略</span>
+                </template>
+                <button v-else type="button" class="bbs-btn bbs-btn-primary bbs-btn-sm" @click="openWbPickModal(item)">
+                  勾选并应用
+                </button>
+              </div>
+            </div>
+
             <div class="bbs-chat-meta">
               <span class="bbs-chat-acts">
                 <button type="button" class="bbs-chat-act" title="复制" @click="copyItem(item)">
@@ -1264,6 +1346,38 @@ watch(
         <footer class="bbs-modal-foot">
           <button class="bbs-btn" type="button" @click="closeWbPicker">取消</button>
           <button class="bbs-btn bbs-btn-primary" type="button" @click="saveWbPicker">保存</button>
+        </footer>
+      </div>
+    </ModalMask>
+
+    <ModalMask :open="!!wbPickModalItem" @close="closeWbPickModal">
+      <div class="bbs-modal bbs-chat-confirm-modal" role="dialog" aria-modal="true" aria-label="AI 建议调整世界书范围">
+        <header class="bbs-modal-head">
+          <span class="bbs-modal-title">AI 建议调整世界书范围</span>
+          <button class="bbs-item-act" type="button" title="关闭" @click="closeWbPickModal"><Icon name="close" /></button>
+        </header>
+        <template v-if="wbPickModalItem?.worldbookPick">
+          <p class="bbs-modal-hint">只影响本会话之后发送的内容，不会修改世界书本身。勾选要保留的条目：</p>
+          <p v-if="wbPickModalItem.worldbookPick.reason" class="bbs-chat-wbpick-reason">{{ wbPickModalItem.worldbookPick.reason }}</p>
+          <p v-if="wbPickModalItem.worldbookPick.keep === 'all'" class="bbs-chat-wbpick-sum">
+            AI 建议恢复本会话的全部世界书条目（取消筛选）。
+          </p>
+          <ul v-else class="bbs-chat-wbpick-list">
+            <li v-for="k in wbPickModalItem.worldbookPick.keep" :key="k">
+              <label class="bbs-chat-wb-row">
+                <input
+                  type="checkbox"
+                  :checked="wbPickDraft[k] !== false"
+                  @change="wbPickDraft[k] = ($event.target as HTMLInputElement).checked"
+                />
+                <span class="bbs-chat-wb-name">{{ wbPickKeyLabel(k) }}</span>
+              </label>
+            </li>
+          </ul>
+        </template>
+        <footer class="bbs-modal-foot">
+          <button class="bbs-btn" type="button" @click="closeWbPickModal">取消</button>
+          <button class="bbs-btn bbs-btn-primary" type="button" @click="confirmWbPick">应用勾选</button>
         </footer>
       </div>
     </ModalMask>
@@ -2129,6 +2243,33 @@ watch(
   color: var(--bbs-accent);
   border-color: var(--bbs-accent);
   background: var(--bbs-accent-soft);
+}
+.bbs-chat-wbpick-reason {
+  margin: 0;
+  font-size: 12px;
+  color: var(--bbs-ink-soft);
+  line-height: 1.5;
+}
+.bbs-chat-wbpick-sum {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--bbs-ink);
+  line-height: 1.5;
+  word-break: break-word;
+}
+.bbs-chat-wbpick-list {
+  margin: 0;
+  padding: 6px 8px;
+  list-style: none;
+  max-height: 40vh;
+  overflow: auto;
+  border: 1px solid var(--bbs-line);
+  border-radius: var(--bbs-radius-sm);
+  background: var(--bbs-surface-2);
+}
+.bbs-chat-wbpick-muted {
+  font-size: 12px;
+  color: var(--bbs-ink-muted);
 }
 .bbs-chat-del-warn {
   margin: 0;
