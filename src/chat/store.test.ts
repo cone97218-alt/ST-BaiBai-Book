@@ -235,6 +235,15 @@ describe('historyContentFor(多轮对话历史)', () => {
     expect(text).toContain('书A › 条目2(改写, 未写回) 新内容: 只剩剧情');
   });
 
+  it('已写入设置(规则/变量模板)不重复贴内容,提示去看当前设置', () => {
+    const item = initItem({ initApplied: { rule: true, vars: true } });
+    const text = historyContentFor(item, { round: 3, totalRounds: 3 });
+    expect(text).toContain('变量规则: 已写入 MVU 变量规则(内容见【当前设置】');
+    expect(text).not.toContain('变量规则文本');
+    expect(text).toContain('自定义变量: 已覆盖当前变量模板(结构/含义/规则见【当前设置】');
+    expect(text).not.toContain('含义: 含义');
+  });
+
   it('写回标记按世界书+条目匹配', () => {
     const item = initItem({ worldbookApplied: { '书A::条目1': true } });
     const text = historyContentFor(item);

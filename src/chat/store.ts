@@ -501,7 +501,10 @@ function initHistorySummary(item: ChatItem, round?: number, totalRounds?: number
 
   if (init.rule.trim()) {
     if (carriedKeys.has('rule')) lines.push('变量规则: 已生成(完整内容见下方「用户选择带入下一轮的内容」)');
-    else lines.push(`变量规则${item.initApplied?.rule ? '(已写入 MVU 规则)' : ''}:`, clipText(init.rule, isLatest ? 3000 : 400));
+    else if (item.initApplied?.rule) {
+      // 已写进柏宝书设置:不重复贴内容,提示模型去看【当前设置】里的当前规则
+      lines.push('变量规则: 已写入 MVU 变量规则(内容见【当前设置】里的「当前 MVU 变量规则」)');
+    } else lines.push(`变量规则(未写入设置):`, clipText(init.rule, isLatest ? 3000 : 400));
   } else {
     lines.push('变量规则: 未生成');
   }
@@ -509,9 +512,11 @@ function initHistorySummary(item: ChatItem, round?: number, totalRounds?: number
   if (init.vars) {
     const v = init.vars;
     if (carriedKeys.has('vars')) lines.push('自定义变量: 已生成(完整内容见下方带入内容)');
-    else if (isLatest) {
+    else if (item.initApplied?.vars) {
+      lines.push('自定义变量: 已覆盖当前变量模板(结构/含义/规则见【当前设置】里的变量模板)');
+    } else if (isLatest) {
       lines.push(
-        `自定义变量${item.initApplied?.vars ? '(已覆盖模板)' : ''}:`,
+        '自定义变量(未写入设置):',
         `结构: ${clipText(JSON.stringify(v.json), 1200)}`,
         `含义: ${clipText(v.meaning, 800)}`,
         `规则: ${clipText(v.rule, 800)}`,
