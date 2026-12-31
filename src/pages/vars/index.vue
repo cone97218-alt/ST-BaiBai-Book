@@ -70,6 +70,12 @@ const lastWriteFloors = computed(() => {
   return list.length ? list.join('、') + ' 楼' : '';
 });
 const lastWriteText = computed(() => (lastWrite.value?.updates ?? []).map(u => `第 ${u.floor} 楼\n${u.text}`).join('\n\n'));
+/** 当前检测到的变量引擎(变量页提示用;每次渲染现算) */
+function engineHint(): string {
+  if (isCardEngineAvailable()) return `当前引擎:角色卡自带变量引擎${cardEngineLabel() ? '（' + cardEngineLabel() + '）' : ''}`;
+  if (isMvuBridgeAvailable()) return '当前引擎:标准 MVU（window.Mvu）';
+  return '当前引擎:未检测到（标准 MVU 或已适配的角色卡引擎）';
+}
 
 /* 小铅笔:手动编辑当前 MVU 值(标准 MVU 改 stat_data;卡引擎改本楼变量命令) */
 const mvuEditOpen = ref(false);
@@ -497,8 +503,12 @@ function applyImport() {
           <p class="bbs-modal-hint">{{ lastWriteFloors || '无改动楼层' }} · {{ lastWriteTime }} · {{ lastWrite.mode === 'card' ? '写回正文变量块' : '写入 MVU 变量' }}</p>
           <pre v-if="lastWriteText" class="bbs-json-view bbs-mvu-preview-body bbs-mvu-lastwrite-body">{{ lastWriteText }}</pre>
           <p v-else class="bbs-modal-hint">上次没有产生变量更新。</p>
+          <p v-if="lastWrite.reason" class="bbs-modal-hint">未写回原因:{{ lastWrite.reason }}</p>
         </template>
-        <p v-else class="bbs-modal-hint">摘要完成并写回后会显示在这里。</p>
+        <template v-else>
+          <p class="bbs-modal-hint">摘要完成并写回后会显示在这里。</p>
+          <p class="bbs-modal-hint">{{ engineHint() }}</p>
+        </template>
       </div>
 
       <Collapsible :title="'接管设置 · ' + (mvuTakeoverOn ? '已开启' : '未开启')" :open="false">

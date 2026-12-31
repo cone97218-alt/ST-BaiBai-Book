@@ -1023,3 +1023,21 @@
 
 - 对话设置里的「模式提示词」三个输入框（自由对话 / 纠正变量 / 初始化）标签旁各加一个复制小图标按钮：有自定义内容复制当前内容，留空则复制内置默认提示词；复用现有复制逻辑（`copyText`），不新增弹窗或复杂交互。
 - 版本 1.5.32；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`。
+
+---
+
+## 82. 卡引擎模式（某一日等）写回正文失败排查与加固（2027-01-01）
+
+- **现象**（用户反馈，卡引擎模式＝把 `<UpdateVariable>` 块写回正文）：副 API 摘要输出了 `mvu_update`，但变量页「上次写回」看不到；小铅笔编辑又能看到叶子里的命令；正文没有写回 `<UpdateVariable>` 块，卡脚本没结算，状态栏读不到新变量。
+- **排查**：单测覆盖下 `recomputeCardEngine` 逻辑本身没问题；真实环境里该函数有多处「静默早退」会让整段跳过写回：
+  1. `cardEngineActive()` 要求「卡脚本把 `__RW_MVU_ENGINE_ACTIVE__` 置到主窗口」——卡脚本跑在自己的 iframe 里，标志冒不到主窗口（或脚本晚于首次摘要运行）时会退到标准 MVU 分支，而「某一日」没有 `window.Mvu`，直接 `warnNoMvuOnce` 返回，正文不写、`lastWrite` 不记录；
+  2. `recomputeCardEngine` 强依赖 `window.TavernHelper.setChatMessages`，缺失时同样只弹一次 toast 就返回；
+  3. `currentCharacterInfo()` 只按 `characters[Number(characterId)]` 取当前角色，取不到就判非卡引擎。
+- **修复（`src/memory/mvuSync.ts`）**：
+  - `cardEngineActive()`：登记表（目前仅「某一日」）本身就是白名单——命中适配器后，只要「脚本标志置位 **或** 本环境没有 `window.Mvu`」就按卡引擎处理；不再把「标志能否从主窗口看到」当硬门槛。
+  - `currentCharacterInfo()`：按索引取不到时，依次按 `characterId` 值、`ctx.name2` 在 `characters` 里兜底匹配（仍匹配不到就返回 `{ name: name2 }` 供适配器按名字识别）。
+  - 新增 `writeMessageBody(floor, text)`：优先 `TavernHelper.setChatMessages({refresh:'none'})`；酒馆助手缺失或写失败时改为直接 `setMessageText`（同步 `mes` 与 `swipes[swipe_id]`）+ `ctx.saveChat()` 兜底，不再因缺接口整段跳过。`recomputeCardEngine` / `writeCardEditable` / `applyMvuUpdateForFloor` / `restoreMvuCommandForFloor` 全部改走它。
+  - `refreshMessages` 在酒馆助手不可用时退回 `ctx.updateMessageBlock` 逐楼刷新。
+  - `MvuWriteInfo` 新增 `reason?`：标准 MVU 缺失 / `parseMessage` 缺失等跳过原因会记进「上次写回」，变量页显示「未写回原因:…」；无记录时显示当前检测到的引擎（标准 MVU / 角色卡自带变量引擎（某一日）/ 未检测到）。
+- **测试**：`mvuSync.test.ts` 新增 2 例（某一日无标志但无 `window.Mvu` 仍走卡引擎写回；无酒馆助手时直接改聊天并保存、同步 swipe、仍 emit `message_updated`）。全量 21 文件 328 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.33；未 commit/push。
+- **待用户实测**：在「某一日」卡复测立即摘要后正文是否出现 `<UpdateVariable>` 块、状态栏是否更新；若变量页「上次写回」出现「未写回原因」，把该提示与控制台 `[柏宝书]` 日志发回继续定位。

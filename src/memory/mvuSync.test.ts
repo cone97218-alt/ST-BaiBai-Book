@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as settings from '@/api/settings';
 import * as context from '@/st/context';
 import type { STContext, STMessage } from '@/st/context';
-import { applyMvuUpdateForFloor, clearMvuManualFlag, collectMvuUpdateEntries, detectMvuStorage, isMvuBridgeAvailable, readCurrentMvuEditable, recomputeMvuFrom, restoreMvuCommandForFloor, writeCurrentMvuEditable } from './mvuSync';
+import { applyMvuUpdateForFloor, clearMvuManualFlag, collectMvuUpdateEntries, detectMvuStorage, getLastMvuWrite, isMvuBridgeAvailable, readCurrentMvuEditable, recomputeMvuFrom, restoreMvuCommandForFloor, writeCurrentMvuEditable } from './mvuSync';
 
 /* ============ 测试用假环境:window.Mvu / window.TavernHelper / ST context ============ */
 
@@ -362,6 +362,40 @@ describe('卡引擎适配按角色卡绑定(只认「某一日」)', () => {
     expect(written).toEqual([]);
     expect(String((chat[1] as unknown as { mes: string }).mes)).toBe('故事正文');
     expect(ctx.eventSource.emit).not.toHaveBeenCalled();
+  });
+
+  it('「某一日」卡即使主窗口没看到引擎标志(也没有 window.Mvu)也按卡引擎写回', async () => {
+    (globalThis as unknown as { window: Record<string, unknown> }).window = {
+      TavernHelper: { setChatMessages: fakeTh.setChatMessages, getWorldbookNames: vi.fn(() => []), getWorldbook: vi.fn(async () => []) },
+    };
+    const chat = [msg(true), msg(false, leafWithUpdate("_.set('cash', 10);"))];
+    (chat[1] as unknown as { mes: string }).mes = '故事正文';
+    useCtx(chat, {}, { name: '某一日', avatar: '某一日.png' });
+
+    const written = await recomputeMvuFrom(1);
+
+    expect(written).toEqual([1]);
+    expect(String((chat[1] as unknown as { mes: string }).mes)).toContain("<UpdateVariable>\n_.set('cash', 10);\n</UpdateVariable>");
+    expect(ctx.eventSource.emit).toHaveBeenCalledWith('message_updated', 1);
+  });
+
+  it('「某一日」卡在酒馆助手不可用时直接改聊天正文并保存,仍触发卡脚本重算', async () => {
+    (globalThis as unknown as { window: Record<string, unknown> }).window = {};
+    const chat = [msg(true), msg(false, leafWithUpdate("_.set('cash', 10);"))];
+    const m1 = chat[1] as unknown as { mes: string; swipes?: string[]; swipe_id?: number };
+    m1.mes = '故事正文';
+    m1.swipes = ['故事正文'];
+    m1.swipe_id = 0;
+    useCtx(chat, {}, { name: '某一日', avatar: '某一日.png' });
+
+    const written = await recomputeMvuFrom(1);
+
+    expect(written).toEqual([1]);
+    expect(m1.mes).toContain("<UpdateVariable>\n_.set('cash', 10);\n</UpdateVariable>");
+    expect(m1.swipes[0]).toBe(m1.mes); // 同步当前页 swipe 文本
+    expect(ctx.saveChat).toHaveBeenCalled();
+    expect(ctx.eventSource.emit).toHaveBeenCalledWith('message_updated', 1);
+    expect(getLastMvuWrite()).toMatchObject({ mode: 'card', status: 'updated', floors: [1] });
   });
 });
 

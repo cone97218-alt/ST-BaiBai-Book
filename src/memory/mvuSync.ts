@@ -12,7 +12,7 @@
  * window.TavernHelper(getVariables / replaceVariables,无 parseMessage 则无法解析命令)。
  */
 import { engineActiveHere, isMvuMacroExpandHere, isMvuTakeoverHere } from '@/api/settings';
-import { getContext } from '@/st/context';
+import { getContext, setMessageText, type STMessage } from '@/st/context';
 import { toast } from '@/st/toast';
 
 interface MvuOption {
@@ -151,10 +151,14 @@ function warnNoMvuOnce(): void {
   }
 }
 
-/** 批量刷新被写的楼层:一次 setChatMessages 传多个 message_id,只做一轮重渲染 */
+/**
+ * 批量刷新被写的楼层:一次 setChatMessages 传多个 message_id,只做一轮重渲染。
+ * 酒馆助手不可用时退回 ST 自带的 updateMessageBlock 逐楼刷新。
+ */
 async function refreshMessages(floors: number[]): Promise<void> {
   if (!floors.length) return;
   const th = getTavernHelper();
+  const ctx = getContext();
   try {
     if (th && typeof th.setChatMessages === 'function') {
       await th.setChatMessages(floors.map(f => ({ message_id: f })), { refresh: 'affected' });
@@ -162,9 +166,43 @@ async function refreshMessages(floors: number[]): Promise<void> {
     }
     if (th && typeof th.refreshOneMessage === 'function') {
       for (const f of floors) await th.refreshOneMessage(f);
+      return;
+    }
+    if (ctx && typeof ctx.updateMessageBlock === 'function') {
+      const chat = ctx.chat ?? [];
+      for (const f of floors) ctx.updateMessageBlock(f, chat[f]);
     }
   } catch (e) {
     console.warn('[柏宝书] 刷新 MVU 楼层失败', e);
+  }
+}
+
+/**
+ * 把一楼正文写回聊天(同步 mes 与当前页 swipes[swipe_id]):
+ * 优先酒馆助手 setChatMessages(它自己会同步 swipes 并触发保存/重渲染);
+ * 酒馆助手缺失或写入失败时,直接改内存里的消息并 saveChat 兜底,避免因缺少酒馆助手就整段跳过。
+ */
+async function writeMessageBody(floor: number, text: string): Promise<boolean> {
+  const ctx = getContext();
+  const msg = (ctx?.chat ?? [])[floor] as STMessage | undefined;
+  if (!ctx || !msg) return false;
+  const th = getTavernHelper();
+  if (th && typeof th.setChatMessages === 'function') {
+    try {
+      await th.setChatMessages([{ message_id: floor, message: text }], { refresh: 'none' });
+      setMessageText(msg, text);
+      return true;
+    } catch (e) {
+      console.warn(`[柏宝书] 酒馆助手写回第 ${floor} 楼失败,改为直接写入聊天`, e);
+    }
+  }
+  try {
+    setMessageText(msg, text);
+    await ctx.saveChat?.();
+    return true;
+  } catch (e) {
+    console.warn(`[柏宝书] 写回第 ${floor} 楼正文失败`, e);
+    return false;
   }
 }
 
@@ -254,9 +292,23 @@ const CARD_ENGINE_ADAPTERS: CardEngineAdapter[] = [
 function currentCharacterInfo(): { name?: string; avatar?: string } | null {
   const ctx = getContext();
   if (!ctx || ctx.groupId) return null;
+  const list = Array.isArray(ctx.characters) ? ctx.characters : [];
   const idx = ctx.characterId;
-  if (idx === undefined || idx === null || idx === '') return null;
-  return (ctx.characters?.[Number(idx)] as { name?: string; avatar?: string } | undefined) ?? null;
+  if (idx !== undefined && idx !== null && idx !== '') {
+    const byIdx = list[Number(idx)] as { name?: string; avatar?: string } | undefined;
+    if (byIdx) return byIdx;
+    // 兜底:有些环境 characterId 不是数组下标(字符串 id / 名字 / 头像名),按值再找一遍
+    const key = String(idx);
+    const byKey = list.find(c => !!c && ((c as { avatar?: string }).avatar === key || c.name === key));
+    if (byKey) return byKey as { name?: string; avatar?: string };
+  }
+  const name = String((ctx as { name2?: string }).name2 ?? '').trim();
+  if (name) {
+    const byName = list.find(c => !!c && (c.name === name || (c as { avatar?: string }).avatar === name));
+    if (byName) return byName as { name?: string; avatar?: string };
+    return { name }; // 至少有当前角色名,可按名字匹配适配器
+  }
+  return null;
 }
 /** 当前角色卡命中的专用适配器;没登记过的卡返回 null(不套用任何卡的专用逻辑) */
 export function currentCardEngineAdapter(): CardEngineAdapter | null {
@@ -275,9 +327,14 @@ function cardEngineFlagActive(): boolean {
   try { if (window.top && window.top !== window.parent && probe(window.top)) return true; } catch { /* ignore */ }
   return false;
 }
-/** 当前卡是登记过的「卡自带引擎」卡,且引擎标志已置位 */
+/**
+ * 当前卡是登记过的「卡自带引擎」卡,且(脚本标志已置位 或 本环境根本没有标准 MVU)。
+ * 登记表本身已是白名单,不再把「标志能否从主窗口看到」当成硬门槛:
+ * 卡脚本跑在自己的 iframe 里,标志冒不到主窗口时以前会整段跳过写回。
+ */
 function cardEngineActive(): boolean {
-  return !!currentCardEngineAdapter() && cardEngineFlagActive();
+  if (!currentCardEngineAdapter()) return false;
+  return cardEngineFlagActive() || !getMvu();
 }
 export function isCardEngineAvailable(): boolean {
   return cardEngineActive();
@@ -481,6 +538,8 @@ export interface MvuWriteInfo {
   floors: number[];
   /** 本次涉及的命令文本(按楼) */
   updates: { floor: number; text: string }[];
+  /** 没有写回时的原因(检测不到引擎/接口等),供变量页提示 */
+  reason?: string;
 }
 let lastWrite: MvuWriteInfo | null = null;
 const writeSubs = new Set<(info: MvuWriteInfo) => void>();
@@ -564,11 +623,6 @@ async function recomputeCardEngine(startFloor: number, skipLeafless = false): Pr
   const chat = ctx?.chat ?? [];
   if (!ctx || !chat.length) return [];
   if (!engineActiveHere()) return [];
-  const th = getTavernHelper();
-  if (!th || typeof th.setChatMessages !== 'function') {
-    warnNoMvuOnce();
-    return [];
-  }
   const chatId = ctx.getCurrentChatId?.() ?? '';
   const start = Math.max(0, Math.min(startFloor, chat.length - 1));
   const chatLoose = chat as unknown as Array<Record<string, unknown>>;
@@ -587,13 +641,7 @@ async function recomputeCardEngine(startFloor: number, skipLeafless = false): Pr
     const base = stripUpdateBlocks(current);
     const target = desired ? `${base}\n\n${desired}` : base;
     if (target === current) continue;
-    try {
-      await th.setChatMessages([{ message_id: f, message: target }], { refresh: 'none' });
-      msg.mes = target;
-      changed.push(f);
-    } catch (e) {
-      console.warn(`[柏宝书] 写回第 ${f} 楼变量块失败`, e);
-    }
+    if (await writeMessageBody(f, target)) changed.push(f);
   }
   if (!changed.length) {
     recordWrite({ at: Date.now(), mode: 'card', status: 'noop', floors: [], updates });
@@ -620,10 +668,15 @@ async function recomputeOnce(startFloor: number, skipLeafless = false): Promise<
   const mvu = getMvu();
   if (!mvu) {
     warnNoMvuOnce();
+    const reason = currentCardEngineAdapter()
+      ? '检测到已适配的角色卡,但没识别到卡引擎标志/变量接口,未写回'
+      : '未检测到标准 MVU(window.Mvu),当前角色卡也不在已适配的角色卡列表里';
+    recordWrite({ at: Date.now(), mode: 'mvu', status: 'noop', floors: [], updates: [], reason });
     return [];
   }
   if (typeof mvu.parseMessage !== 'function') {
     console.warn('[柏宝书] 当前 MVU 版本未提供 parseMessage,无法解析变量更新命令');
+    recordWrite({ at: Date.now(), mode: 'mvu', status: 'noop', floors: [], updates: [], reason: '当前 MVU 版本未提供 parseMessage,无法解析变量更新命令' });
     return [];
   }
   const chatId = ctx.getCurrentChatId?.() ?? '';
@@ -774,8 +827,6 @@ export async function writeCurrentMvuEditable(text: string): Promise<{ ok: boole
 async function writeCardEditable(text: string): Promise<{ ok: boolean; error?: string }> {
   const cmd = String(text ?? '').trim();
   if (!cmd) return { ok: false, error: '命令不能为空' };
-  const th = getTavernHelper();
-  if (!th || typeof th.setChatMessages !== 'function') return { ok: false, error: '写回正文失败:缺少酒馆助手接口' };
   const ctx = getContext();
   const chatLoose = (ctx?.chat ?? []) as unknown as Array<Record<string, unknown>>;
   const floor = latestCardFloor();
@@ -791,14 +842,9 @@ async function writeCardEditable(text: string): Promise<{ ok: boolean; error?: s
   }
   // 还没摘过(没有叶子):直接改正文里的块并通知卡脚本重算
   const target = `${stripUpdateBlocks(String(msg.mes ?? ''))}\n\n${normalizeUpdateBlock(cmd)}`;
-  try {
-    await th.setChatMessages([{ message_id: floor, message: target }], { refresh: 'none' });
-    msg.mes = target;
-    await ctx?.eventSource?.emit?.('message_updated', floor);
-    await refreshMessages([floor]);
-  } catch {
-    return { ok: false, error: '写回正文失败' };
-  }
+  if (!(await writeMessageBody(floor, target))) return { ok: false, error: '写回正文失败' };
+  await ctx?.eventSource?.emit?.('message_updated', floor);
+  await refreshMessages([floor]);
   return { ok: true };
 }
 
@@ -821,8 +867,6 @@ export async function applyMvuUpdateForFloor(floor: number, command: string): Pr
   if (!msg || msg.is_user || msg.is_system) return { ok: false, error: '该楼不是 AI 楼' };
 
   if (cardEngineActive()) {
-    const th = getTavernHelper();
-    if (!th || typeof th.setChatMessages !== 'function') return { ok: false, error: '写回正文失败:缺少酒馆助手接口' };
     const leaf = msg.extra?.bbs_leaf;
     if (leaf && isPlainObject(leaf.delta)) {
       leaf.delta.mvuUpdate = cmd;
@@ -834,14 +878,9 @@ export async function applyMvuUpdateForFloor(floor: number, command: string): Pr
     }
     // 没有叶子:直接改正文块并通知卡脚本重算
     const target = `${stripUpdateBlocks(String(msg.mes ?? ''))}\n\n${normalizeUpdateBlock(cmd)}`;
-    try {
-      await th.setChatMessages([{ message_id: floor, message: target }], { refresh: 'none' });
-      msg.mes = target;
-      await ctx?.eventSource?.emit?.('message_updated', floor);
-      await refreshMessages([floor]);
-    } catch {
-      return { ok: false, error: '写回正文失败' };
-    }
+    if (!(await writeMessageBody(floor, target))) return { ok: false, error: '写回正文失败' };
+    await ctx?.eventSource?.emit?.('message_updated', floor);
+    await refreshMessages([floor]);
     return { ok: true };
   }
 
@@ -869,8 +908,6 @@ export async function restoreMvuCommandForFloor(floor: number, oldCommand: strin
   if (!msg || msg.is_user || msg.is_system) return { ok: false, error: '该楼不是 AI 楼' };
 
   if (cardEngineActive()) {
-    const th = getTavernHelper();
-    if (!th || typeof th.setChatMessages !== 'function') return { ok: false, error: '写回正文失败:缺少酒馆助手接口' };
     const leaf = msg.extra?.bbs_leaf;
     if (leaf && isPlainObject(leaf.delta)) {
       if (cmd) leaf.delta.mvuUpdate = cmd;
@@ -882,16 +919,11 @@ export async function restoreMvuCommandForFloor(floor: number, oldCommand: strin
     // 直接按旧命令重写正文块(包括旧命令为空时移除块),再通知卡脚本重算
     const base = stripUpdateBlocks(String(msg.mes ?? ''));
     const target = cmd ? `${base}\n\n${normalizeUpdateBlock(cmd)}` : base;
-    try {
-      if (target !== String(msg.mes ?? '')) {
-        await th.setChatMessages([{ message_id: floor, message: target }], { refresh: 'none' });
-        msg.mes = target;
-      }
-      await ctx?.eventSource?.emit?.('message_updated', floor);
-      await refreshMessages([floor]);
-    } catch {
-      return { ok: false, error: '写回正文失败' };
+    if (target !== String(msg.mes ?? '')) {
+      if (!(await writeMessageBody(floor, target))) return { ok: false, error: '写回正文失败' };
     }
+    await ctx?.eventSource?.emit?.('message_updated', floor);
+    await refreshMessages([floor]);
     return { ok: true };
   }
 
