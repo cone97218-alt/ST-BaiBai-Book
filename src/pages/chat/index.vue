@@ -1409,7 +1409,7 @@ watch(
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px 8px 10px;
+  padding: 14px 0 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2305,7 +2305,7 @@ watch(
     max-width: none;
   }
   .bbs-chat-list {
-    padding: 10px 8px 8px;
+    padding: 10px 0 8px;
   }
   .bbs-chat-head {
     padding: 5px 6px;
