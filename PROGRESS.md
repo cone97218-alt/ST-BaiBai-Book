@@ -819,3 +819,15 @@
 - `systemPromptFor` 按 `isCardEngineAvailable()`(已适配角色卡 + 引擎标志)选择注入 `card` 或 `standard` 版。
 - 卡引擎版只讲正文 `<UpdateVariable>` 块由卡脚本结算、命令本体进 mvu_update 等;不含标准 MVU 的 stat_data 写入/不改正文说明。标准版不含卡引擎内容。
 - 测试:prompts.test.ts 新增两版互不混入用例;全量 21 文件 311 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;CHAT_PROMPTS.md 重生成;版本 1.5.14。
+
+---
+
+## 64. 写回不再改世界书标题 + 删除/重roll消息自动撤回该消息修改（2026-12-31）
+
+- **不再自动加【柏宝书】标题前缀**:`applyWorldbookEdits` 改写/禁用条目时保持原标题不变(只有历史数据显式带 newTitle 时才按它改名);撤回/匹配逻辑仍保留对旧前缀的兼容(按 uid 优先,其次剥前缀按名字匹配)。UI 文案与基础知识同步去掉「自动加前缀」说明。
+- **单条消息删除/重roll自动撤回**:
+  - 抽出 `undoItemChanges(item)`(MVU 规则 / 自定义变量模板 / 世界书分批写回 / 纠正命令 / 设置修改);
+  - `deleteMessage` 删除消息前自动撤回该消息已应用的修改并提示;
+  - `regenerate` 重新生成前自动撤回被删掉的回复里已应用的修改;
+  - `editAndRegenerate` 丢弃后续回复时同样自动撤回;`undoSessionChanges` 改为复用 `undoItemChanges`。
+- 测试:worldbook.test.ts 更新标题断言(写回不改名);全量 21 文件 311 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;版本 1.5.15。

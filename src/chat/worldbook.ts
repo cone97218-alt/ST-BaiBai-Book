@@ -313,12 +313,14 @@ export async function applyWorldbookEdits(edits: WorldbookEdit[]): Promise<Apply
           } else {
             next.content = hit.content;
           }
-          const origTitle = String(r.comment ?? r.name ?? '').trim();
-          const baseTitle = (hit.newTitle ?? '').trim() || origTitle;
-          const markedTitle = baseTitle.includes('柏宝书') ? baseTitle : `【柏宝书】${baseTitle}`;
-          if (Object.prototype.hasOwnProperty.call(r, 'comment')) next.comment = markedTitle;
-          if (Object.prototype.hasOwnProperty.call(r, 'name')) next.name = markedTitle;
-          if (!Object.prototype.hasOwnProperty.call(r, 'comment') && !Object.prototype.hasOwnProperty.call(r, 'name')) next.name = markedTitle;
+          // 不再自动改标题(以前加【柏宝书】前缀会引发匹配/撤回/勾选等一系列问题);
+          // 只有历史数据显式带 newTitle 时才按它改名。
+          const explicitTitle = (hit.newTitle ?? '').trim();
+          if (explicitTitle) {
+            if (Object.prototype.hasOwnProperty.call(r, 'comment')) next.comment = explicitTitle;
+            if (Object.prototype.hasOwnProperty.call(r, 'name')) next.name = explicitTitle;
+            if (!Object.prototype.hasOwnProperty.call(r, 'comment') && !Object.prototype.hasOwnProperty.call(r, 'name')) next.name = explicitTitle;
+          }
           return next;
         })
         .filter(Boolean);

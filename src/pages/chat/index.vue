@@ -942,7 +942,7 @@ watch(
               <div v-if="item.init.worldbookEdits?.length" class="bbs-chat-init-block">
                 <div class="bbs-chat-init-title">世界书改写</div>
                 <p v-if="initWbTokenText(item)" class="bbs-chat-wb-tokens">{{ initWbTokenText(item) }}</p>
-                <p class="bbs-chat-init-note">勾选要写回的条目,可分批写回;写回后条目标题会自动加上【柏宝书】前缀,原条目会先备份,可撤回。</p>
+                <p class="bbs-chat-init-note">勾选要写回的条目,可分批写回;原条目会先备份,可撤回。</p>
                 <div class="bbs-chat-diff-legend">
                   <span class="bbs-diff-del">红色:原内容中删掉的部分</span>
                   <span class="bbs-diff-add">绿色:新增或改写后的部分</span>
@@ -1435,7 +1435,7 @@ watch(
           <span class="bbs-modal-title">写回世界书</span>
           <button class="bbs-item-act" type="button" title="关闭" @click="closeWorldbookConfirm"><Icon name="close" /></button>
         </header>
-        <p class="bbs-modal-hint">将写回以下 {{ worldbookConfirmEdits.length }} 条;原条目会先备份,标题会自动加【柏宝书】前缀,可撤回。</p>
+        <p class="bbs-modal-hint">将写回以下 {{ worldbookConfirmEdits.length }} 条;原条目会先备份,可撤回。</p>
         <p v-if="worldbookConfirmDeletes" class="bbs-chat-del-warn">其中 {{ worldbookConfirmDeletes }} 条是「删除」:会从世界书里移除整条(不是禁用),撤回时才会补回。</p>
         <ul class="bbs-chat-wb-confirm-list">
           <li v-for="(e, i) in worldbookConfirmEdits" :key="i">

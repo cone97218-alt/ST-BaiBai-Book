@@ -67,8 +67,8 @@ describe('applyWorldbookEdits 写回世界书', () => {
     expect(res.applied).toBe(2);
     expect(res.backupId).toBeTruthy();
     expect(update).toHaveBeenCalledTimes(1);
-    expect(entries[0]).toMatchObject({ name: '【柏宝书】变量规则', enabled: false, uid: 1 });
-    expect(entries[1]).toMatchObject({ name: '【柏宝书】人物设定', content: '只剩剧情', enabled: true, uid: 2 });
+    expect(entries[0]).toMatchObject({ name: '变量规则', enabled: false, uid: 1 });
+    expect(entries[1]).toMatchObject({ name: '人物设定', content: '只剩剧情', enabled: true, uid: 2 });
     expect(entries[2]).toMatchObject({ name: '无关条目', content: '别动' });
   });
 
@@ -112,7 +112,7 @@ describe('applyWorldbookEdits 写回世界书', () => {
     expect(entries.find(e => e.uid === 2)).toMatchObject({ name: '人物设定', content: '设定', enabled: true });
   });
 
-  it('条目没有 uid 时撤回也能还原标题与内容(标题被加了【柏宝书】前缀)', async () => {
+  it('条目没有 uid 时撤回也能还原标题与内容', async () => {
     setupTt();
     const entries = [
       { name: '变量规则', content: '旧规则', enabled: true },
@@ -124,8 +124,8 @@ describe('applyWorldbookEdits 写回世界书', () => {
       { world: '书A', entry: '人物设定', action: 'disable', content: '', reason: '' },
     ]);
     expect(res.ok).toBe(true);
-    expect(entries[0]).toMatchObject({ name: '【柏宝书】变量规则', content: '新规则' });
-    expect(entries[1]).toMatchObject({ name: '【柏宝书】人物设定', enabled: false });
+    expect(entries[0]).toMatchObject({ name: '变量规则', content: '新规则' });
+    expect(entries[1]).toMatchObject({ name: '人物设定', enabled: false });
 
     const undo = await restoreWorldbookBackup(res.backupId!, [
       { world: '书A', entry: '变量规则' },
@@ -143,7 +143,7 @@ describe('applyWorldbookEdits 写回世界书', () => {
     setupWorldbook(entries);
     const res = await applyWorldbookEdits([{ world: '书A', entry: '旧标题', action: 'rewrite', content: '新内容', reason: '' }]);
     expect(res.ok).toBe(true);
-    expect(entries[0]).toMatchObject({ comment: '【柏宝书】旧标题', content: '新内容' });
+    expect(entries[0]).toMatchObject({ comment: '旧标题', content: '新内容' });
 
     const undo = await restoreWorldbookBackup(res.backupId!, [{ world: '书A', entry: '旧标题' }]);
     expect(undo.ok).toBe(true);

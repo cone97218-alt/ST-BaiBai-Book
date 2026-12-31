@@ -266,6 +266,75 @@ export async function switchSession(mode: ChatMode, id: string): Promise<void> {
  * 撤回某条会话里所有已应用的修改(世界书写回 / MVU 规则 / 自定义变量 / 纠正命令 / 设置修改)。
  * 用于删除会话时勾选「同时撤回本对话中的所有修改」。
  */
+/** 撤回单条消息里已应用的修改(世界书写回 / MVU 规则 / 变量模板 / 纠正命令 / 设置修改) */
+async function undoItemChanges(item: ChatItem): Promise<{ undone: number; errors: string[] }> {
+  let undone = 0;
+  const errors: string[] = [];
+  // 初始化:MVU 规则
+  if (item.initApplied?.rule && item.initUndo && item.initUndo.rule !== undefined) {
+    setCurrentCharMvuRule(item.initUndo.rule);
+    item.initApplied = { ...item.initApplied, rule: false };
+    delete item.initUndo.rule;
+    undone += 1;
+  }
+  // 初始化:自定义变量模板
+  if (item.initApplied?.vars && item.initUndo?.vars) {
+    const undo = item.initUndo.vars;
+    replaceVarsTemplate(undo.tier, undo.template as { json: Record<string, JsonValue>; meaning: string; rule: string });
+    refreshInjection();
+    item.initApplied = { ...item.initApplied, vars: false };
+    delete item.initUndo.vars;
+    undone += 1;
+  }
+  // 初始化:世界书分批写回
+  if (item.initUndo) {
+    const batches = [...(item.initUndo.worldbookBatches ?? [])];
+    if (item.initUndo.worldbook) batches.unshift(item.initUndo.worldbook);
+    let restored = 0;
+    for (const batch of batches) {
+      if (!batch.backupId) continue;
+      const res = await restoreWorldbookBackup(batch.backupId, batch.entries);
+      restored += res.restored;
+      errors.push(...res.errors);
+    }
+    if (restored > 0) {
+      undone += restored;
+      delete item.worldbookApplied;
+      item.initApplied = { ...(item.initApplied ?? {}), worldbook: false };
+    }
+    delete item.initUndo.worldbookBatches;
+    delete item.initUndo.worldbook;
+  }
+  // 纠正变量覆盖
+  if (item.proposal?.applied) {
+    const res = await restoreMvuCommandForFloor(item.proposal.floor, item.proposal.oldCommand ?? '');
+    if (res.ok) {
+      item.proposal.applied = false;
+      undone += 1;
+    } else if (res.error) {
+      errors.push(res.error);
+    }
+  }
+  // 设置修改建议
+  if (item.settingsProposal?.applied && item.settingsProposal.undo?.length) {
+    const res = applySettingChanges(item.settingsProposal.undo.map(u => ({ key: u.key, value: u.value })));
+    if (res.applied.length) {
+      item.settingsProposal.applied = false;
+      delete item.settingsProposal.undo;
+      delete item.settingsProposal.appliedChanges;
+      refreshInjection();
+      undone += 1;
+    } else if (res.errors.length) {
+      errors.push(res.errors[0]);
+    }
+  }
+  return { undone, errors };
+}
+
+/**
+ * 撤回某条会话里所有已应用的修改(世界书写回 / MVU 规则 / 自定义变量 / 纠正命令 / 设置修改)。
+ * 用于删除会话时勾选「同时撤回本对话中的所有修改」。
+ */
 export async function undoSessionChanges(
   mode: ChatMode,
   sessionId: string,
@@ -275,64 +344,9 @@ export async function undoSessionChanges(
   let undone = 0;
   const errors: string[] = [];
   for (const item of [...session.items]) {
-    // 初始化:MVU 规则
-    if (item.initApplied?.rule && item.initUndo && item.initUndo.rule !== undefined) {
-      setCurrentCharMvuRule(item.initUndo.rule);
-      item.initApplied = { ...item.initApplied, rule: false };
-      delete item.initUndo.rule;
-      undone += 1;
-    }
-    // 初始化:自定义变量模板
-    if (item.initApplied?.vars && item.initUndo?.vars) {
-      const undo = item.initUndo.vars;
-      replaceVarsTemplate(undo.tier, undo.template as { json: Record<string, JsonValue>; meaning: string; rule: string });
-      refreshInjection();
-      item.initApplied = { ...item.initApplied, vars: false };
-      delete item.initUndo.vars;
-      undone += 1;
-    }
-    // 初始化:世界书分批写回
-    if (item.initUndo) {
-      const batches = [...(item.initUndo.worldbookBatches ?? [])];
-      if (item.initUndo.worldbook) batches.unshift(item.initUndo.worldbook);
-      let restored = 0;
-      for (const batch of batches) {
-        if (!batch.backupId) continue;
-        const res = await restoreWorldbookBackup(batch.backupId, batch.entries);
-        restored += res.restored;
-        errors.push(...res.errors);
-      }
-      if (restored > 0) {
-        undone += restored;
-        delete item.worldbookApplied;
-        item.initApplied = { ...(item.initApplied ?? {}), worldbook: false };
-      }
-      delete item.initUndo.worldbookBatches;
-      delete item.initUndo.worldbook;
-    }
-    // 纠正变量覆盖
-    if (item.proposal?.applied) {
-      const res = await restoreMvuCommandForFloor(item.proposal.floor, item.proposal.oldCommand ?? '');
-      if (res.ok) {
-        item.proposal.applied = false;
-        undone += 1;
-      } else if (res.error) {
-        errors.push(res.error);
-      }
-    }
-    // 设置修改建议
-    if (item.settingsProposal?.applied && item.settingsProposal.undo?.length) {
-      const res = applySettingChanges(item.settingsProposal.undo.map(u => ({ key: u.key, value: u.value })));
-      if (res.applied.length) {
-        item.settingsProposal.applied = false;
-        delete item.settingsProposal.undo;
-        delete item.settingsProposal.appliedChanges;
-        refreshInjection();
-        undone += 1;
-      } else if (res.errors.length) {
-        errors.push(res.errors[0]);
-      }
-    }
+    const r = await undoItemChanges(item);
+    undone += r.undone;
+    errors.push(...r.errors);
   }
   await saveChatState();
   return { undone, errors };
@@ -823,6 +837,10 @@ export async function deleteMessage(mode: ChatMode, id: string): Promise<void> {
   if (!session) return;
   const idx = session.items.findIndex(i => i.id === id);
   if (idx < 0) return;
+  const removed = session.items[idx];
+  // 删除消息时自动撤回这条消息里已应用的修改
+  const res = await undoItemChanges(removed);
+  if (res.undone > 0) toast(`已自动撤回该消息中的 ${res.undone} 处修改`, res.errors.length ? 'warning' : 'success');
   session.items.splice(idx, 1);
   await saveChatState();
 }
@@ -860,6 +878,13 @@ export async function regenerate(mode: ChatMode, assistantId?: string): Promise<
     }
   }
   if (idx < 0) return;
+  // 重新生成前,先自动撤回被删掉的回复里已应用的修改
+  let undone = 0;
+  for (const removed of items.slice(idx)) {
+    const r = await undoItemChanges(removed);
+    undone += r.undone;
+  }
+  if (undone > 0) toast(`已自动撤回 ${undone} 处修改`, 'success');
   items.splice(idx);
   await saveChatState();
   await generate(mode, session.id);
@@ -873,6 +898,13 @@ export async function editAndRegenerate(mode: ChatMode, userId: string, text: st
   const idx = session.items.findIndex(i => i.id === userId);
   if (idx < 0) return;
   session.items[idx].content = String(text ?? '').trim();
+  // 被丢弃的后续回复里已应用的修改也自动撤回
+  let undone = 0;
+  for (const removed of session.items.slice(idx + 1)) {
+    const r = await undoItemChanges(removed);
+    undone += r.undone;
+  }
+  if (undone > 0) toast(`已自动撤回 ${undone} 处修改`, 'success');
   session.items.splice(idx + 1);
   session.updatedAt = Date.now();
   await saveChatState();
