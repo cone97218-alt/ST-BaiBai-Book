@@ -5,7 +5,7 @@ import BbsSelect from '@/components/BbsSelect.vue';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import { fetchModels, testChannel } from '@/api/client';
-import { apiSettings, currentCharKey, currentCharMvuRule, getModuleRuleHere, getPromptModulesHere, isCustomVarsEnabledHere, isImmediateSummaryHere, isMvuTakeoverHere, newChannel, resolveVectorModel, sanitizeTagName, setCurrentCharMvuRule, setCustomVarsEnabledHere, setModuleRuleHere, setPromptModuleHere, type ApiChannel, type PromptModuleSettings, type Verbosity } from '@/api/settings';
+import { apiSettings, currentCharKey, currentCharMvuRule, getEffectiveChannels, getModuleRuleHere, getPromptModulesHere, isCustomVarsEnabledHere, isImmediateSummaryHere, isMvuTakeoverHere, MAIN_API_ASSIGNMENT, newChannel, refreshStApiState, resolveVectorModel, sanitizeTagName, setCurrentCharMvuRule, setCustomVarsEnabledHere, setModuleRuleHere, setPromptModuleHere, stApiState, type ApiChannel, type PromptModuleSettings, type Verbosity } from '@/api/settings';
 import { cardEngineLabel, collectMvuUpdateEntries, describeMvuBridge, detectMvuStorage, isCardEngineAvailable, isMvuBridgeAvailable } from '@/memory/mvuSync';
 import { memory } from '@/memory/store';
 import { getContext } from '@/st/context';
@@ -63,11 +63,21 @@ const VERBOSITY_OPTIONS: { value: Verbosity; label: string }[] = [
   { value: 'concise', label: '精简' },
 ];
 
-/** 任务指派下拉:空串 = 跟随主 API,其余为副渠道 id(未命名渠道给个占位名,免空白选项) */
-const channelOptions = computed(() => [
-  { value: '', label: '跟随主 API' },
-  ...apiSettings.channels.map(c => ({ value: c.id, label: c.name || '未命名渠道' })),
-]);
+/** 任务指派下拉:本地模式下空串=跟随主 API;ST-API 接管时为空=自动首条,另有「跟随主 API」选项 */
+const channelOptions = computed(() => {
+  if (stApiState.active) {
+    return [
+      { value: '', label: '自动（ST-API 首条）' },
+      { value: MAIN_API_ASSIGNMENT, label: '跟随主 API' },
+      ...stApiState.channels.map(c => ({ value: c.id, label: c.name || '未命名渠道' })),
+    ];
+  }
+  return [
+    { value: '', label: '跟随主 API' },
+    ...apiSettings.channels.map(c => ({ value: c.id, label: c.name || '未命名渠道' })),
+  ];
+});
+const effectiveChannels = computed(() => getEffectiveChannels());
 
 /* —— 悬浮球自定义图标:选图 → 压缩上传到 ST 服务器 → 存路径串(跨设备同步) —— */
 const orbFileInput = ref<HTMLInputElement | null>(null);
@@ -102,8 +112,10 @@ const editingId = ref<string | null>(null);
 const editingScope = ref<ChannelScope>('api');
 // 当前 scope 对应的渠道数组(增删/查找都走它)。向量已改扁平端点,只剩副 API 用渠道。
 function channelsOf(_scope: ChannelScope): ApiChannel[] {
-  return apiSettings.channels;
+  return getEffectiveChannels();
 }
+// 当前是否在编辑 ST-API 接管的渠道(只改百宝书侧调用参数,渠道信息本身由 ST-API 管理)
+const editingStApi = ref(false);
 // 编辑用「草稿副本」:v-model 全改在草稿上,只有点「完成」才写回 apiSettings(避免每敲一字就触发存盘)。
 // 弹窗开关也以它为准:草稿存在 = 弹窗打开。
 const editingChannel = ref<ApiChannel | null>(null);
@@ -128,6 +140,7 @@ const excludeParamsText = computed<string>({
 });
 
 function addChannel(scope: ChannelScope = 'api') {
+  if (stApiState.active) return;
   showKey.value = false;
   editingScope.value = scope;
   editingId.value = null; // null = 新建,完成时 push
@@ -139,11 +152,13 @@ function openChannel(id: string, scope: ChannelScope = 'api') {
   showKey.value = false;
   editingScope.value = scope;
   editingId.value = id;
+  editingStApi.value = stApiState.active;
   editingChannel.value = cloneChannel(src); // 编辑草稿副本,不动真身
 }
 /** 取消(× / 点遮罩):丢弃草稿,不写回 apiSettings(无论新建还是编辑,改动都作废)。 */
 function closeChannel() {
   showKey.value = false;
+  editingStApi.value = false;
   editingId.value = null;
   editingChannel.value = null;
 }
@@ -155,16 +170,30 @@ function confirmChannel() {
       Number.isFinite(draft.timeoutSec) && draft.timeoutSec > 0
         ? Math.floor(draft.timeoutSec)
         : 180;
-    const list = channelsOf(editingScope.value);
-    if (editingId.value) {
-      const idx = list.findIndex(c => c.id === editingId.value);
-      if (idx >= 0) list[idx] = draft;
-      else list.push(draft); // 编辑期间原渠道被删等异常 → 兜底为新增
+    if (editingStApi.value) {
+      // ST-API 渠道:只保存百宝书侧的调用参数
+      apiSettings.stApiChannelParams[draft.id] = {
+        temperature: draft.temperature,
+        maxTokens: draft.maxTokens,
+        timeoutSec: draft.timeoutSec,
+        stream: draft.stream,
+        excludeParams: [...draft.excludeParams],
+        reasoningEffort: draft.reasoningEffort,
+      };
+      refreshStApiState();
     } else {
-      list.push(draft);
+      const list = channelsOf(editingScope.value);
+      if (editingId.value) {
+        const idx = list.findIndex(c => c.id === editingId.value);
+        if (idx >= 0) list[idx] = draft;
+        else list.push(draft); // 编辑期间原渠道被删等异常 → 兜底为新增
+      } else {
+        list.push(draft);
+      }
     }
   }
   showKey.value = false;
+  editingStApi.value = false;
   editingId.value = null;
   editingChannel.value = null;
 }
@@ -1243,22 +1272,30 @@ function exportPublicApiDocument() {
 
         <hr class="bbs-rule" />
 
-        <!-- 渠道:顶部添加按钮 + 紧凑只读列表(点行进弹窗编辑),不再一长列表单平铺 -->
+        <!-- 渠道:ST-API 接管时只读来自 ST-API(点条目只改百宝书调用参数);否则本地渠道 -->
         <div class="bbs-channel-bar">
           <span class="bbs-field-label">渠道</span>
-          <button class="bbs-btn bbs-btn-primary bbs-btn-sm" type="button" @click="addChannel('api')">
+          <button
+            v-if="!stApiState.active"
+            class="bbs-btn bbs-btn-primary bbs-btn-sm"
+            type="button"
+            @click="addChannel('api')"
+          >
             <Icon name="plus" /> 添加渠道
           </button>
         </div>
-
-        <ul v-if="apiSettings.channels.length" class="bbs-channel-list">
-          <li v-for="ch in apiSettings.channels" :key="ch.id" class="bbs-channel-item">
+        <p v-if="stApiState.active" class="bbs-field-hint">
+          已由 ST-API 接管:渠道列表只读来自 ST-API,增删改请到 ST-API 面板;点条目可调百宝书调用时的参数。
+        </p>
+        <ul v-if="effectiveChannels.length" class="bbs-channel-list">
+          <li v-for="ch in effectiveChannels" :key="ch.id" class="bbs-channel-item">
             <button class="bbs-channel-open" type="button" @click="openChannel(ch.id)">
               <span class="bbs-channel-item-name">{{ ch.name || '未命名渠道' }}</span>
               <span class="bbs-channel-item-model">{{ ch.model || '未设模型' }}</span>
             </button>
           </li>
         </ul>
+        <p v-else-if="stApiState.active" class="bbs-field-hint">ST-API 里还没有渠道,请先到 ST-API 面板添加。</p>
         <p v-else class="bbs-field-hint">还没有渠道。点「添加渠道」配置摘要/总结要用的 API。</p>
       </Collapsible>
 
@@ -2090,10 +2127,20 @@ function exportPublicApiDocument() {
     <ModalMask :open="!!editingChannel" @close="closeChannel">
       <div v-if="editingChannel" class="bbs-modal" role="dialog" aria-modal="true" aria-label="编辑渠道">
         <header class="bbs-modal-head">
-          <span class="bbs-modal-title">编辑渠道</span>
+          <span class="bbs-modal-title">{{ editingStApi ? 'ST-API 渠道参数' : '编辑渠道' }}</span>
           <button class="bbs-icon-mini" type="button" title="关闭" @click="closeChannel"><Icon name="close" /></button>
         </header>
 
+        <template v-if="editingStApi">
+          <div class="bbs-modal-field">
+            <span class="bbs-modal-label">渠道</span>
+            <div class="bbs-channel-item-name">{{ editingChannel.name || '未命名渠道' }}</div>
+            <div class="bbs-channel-item-model">{{ editingChannel.url }}</div>
+            <div class="bbs-channel-item-model">模型:{{ editingChannel.model || '未设模型' }}</div>
+            <span class="bbs-field-hint">渠道信息由 ST-API 管理;这里只改百宝书调用时的参数。</span>
+          </div>
+        </template>
+        <template v-else>
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">渠道名</span>
           <input v-model="editingChannel.name" class="bbs-input" placeholder="渠道名" />
@@ -2161,6 +2208,7 @@ function exportPublicApiDocument() {
             </button>
           </div>
         </label>
+        </template>
         <div class="bbs-channel-row">
           <label class="bbs-mini-field">
             <span>温度</span>
@@ -2205,7 +2253,7 @@ function exportPublicApiDocument() {
         <footer class="bbs-modal-foot">
           <!-- 删除靠左、与右侧主操作拉开,破坏性动作不与「完成」相邻,降低误触。
                删除:始终显示文字;测试:PC 显「测试渠道」,移动端只显「测试」(短版,省版面) -->
-          <button class="bbs-btn bbs-btn-danger" type="button" @click="askRemoveChannel">
+          <button v-if="!editingStApi" class="bbs-btn bbs-btn-danger" type="button" @click="askRemoveChannel">
             <Icon name="trash" /> 删除
           </button>
           <span class="bbs-modal-foot-spacer"></span>
@@ -2219,6 +2267,7 @@ function exportPublicApiDocument() {
              渠道为 null 时整体不渲染——既合语义,也让 editingChannel.name 类型收窄。
              ConfirmDialog 自身 teleport + top-layer,放这儿不影响其渲染层级。 -->
         <ConfirmDialog
+          v-if="!editingStApi"
           v-model:open="confirmDeleteOpen"
           title="删除渠道"
           confirm-text="删除"

@@ -8,7 +8,7 @@ import BbsSwitch from '@/components/BbsSwitch.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
-import { apiSettings } from '@/api/settings';
+import { apiSettings, MAIN_API_ASSIGNMENT, stApiState } from '@/api/settings';
 import { toast } from '@/st/toast';
 import { renderDiffHtml } from '@/chat/diff';
 import { renderMarkdown } from '@/chat/markdown';
@@ -115,10 +115,19 @@ const showJumpTop = ref(false);
 const showJumpBottom = ref(false);
 const settingsOpen = ref(false);
 
-const channelOptions = computed(() => [
-  { value: '', label: '跟随主 API' },
-  ...apiSettings.channels.map(c => ({ value: c.id, label: c.name || '未命名渠道' })),
-]);
+const channelOptions = computed(() => {
+  if (stApiState.active) {
+    return [
+      { value: '', label: '自动（ST-API 首条）' },
+      { value: MAIN_API_ASSIGNMENT, label: '跟随主 API' },
+      ...stApiState.channels.map(c => ({ value: c.id, label: c.name || '未命名渠道' })),
+    ];
+  }
+  return [
+    { value: '', label: '跟随主 API' },
+    ...apiSettings.channels.map(c => ({ value: c.id, label: c.name || '未命名渠道' })),
+  ];
+});
 
 /* ============ 滚动 ============ */
 function updateJumpFlags(): void {
@@ -954,7 +963,9 @@ watch(
           <span class="bbs-field-label">对话渠道</span>
           <BbsSelect v-model="apiSettings.assignments.chat" :options="channelOptions" class="bbs-assign-select" aria-label="对话使用的渠道" />
         </div>
-        <p class="bbs-chat-setting-sub">留空跟随主 API</p>
+        <p class="bbs-chat-setting-sub">
+          {{ stApiState.active ? '留空自动用 ST-API 首条渠道；选「跟随主 API」则用主 API' : '留空跟随主 API' }}
+        </p>
 
         <div class="bbs-chat-setting-section">
           <div class="bbs-chat-setting-title">权限</div>
@@ -1166,10 +1177,10 @@ watch(
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px 12px 10px;
+  padding: 14px 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 .bbs-chat-empty {
   margin: auto;
@@ -1200,24 +1211,21 @@ watch(
 .bbs-chat-row.assistant {
   justify-content: flex-start;
 }
+/* 文档式全宽消息块:左右撑满,靠底色区分说话人 */
 .bbs-chat-bubble {
-  max-width: 84%;
+  width: 100%;
+  max-width: none;
   min-width: 0;
-  padding: 9px 12px;
+  padding: 10px 12px;
   border: 1px solid var(--bbs-line);
   border-radius: 14px;
   background: var(--bbs-surface);
   color: var(--bbs-ink);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
-}
-.bbs-chat-row.assistant .bbs-chat-bubble {
-  border-bottom-left-radius: 4px;
 }
 .bbs-chat-row.user .bbs-chat-bubble {
   background: var(--bbs-accent);
   border-color: transparent;
   color: var(--bbs-accent-ink);
-  border-bottom-right-radius: 4px;
 }
 .bbs-chat-bubble.is-error {
   border-color: var(--bbs-danger);
@@ -1228,7 +1236,7 @@ watch(
 .bbs-chat-bubble.is-editing,
 .bbs-chat-row.user .bbs-chat-bubble.is-editing {
   width: 100%;
-  max-width: 84%;
+  max-width: none;
   background: var(--bbs-surface);
   border-color: var(--bbs-line-strong);
   color: var(--bbs-ink);
@@ -1915,7 +1923,8 @@ watch(
 
 @media (max-width: 640px) {
   .bbs-chat-bubble {
-    max-width: 88%;
+    max-width: none;
+    padding: 9px 10px;
   }
   .bbs-chat-list {
     padding: 10px 8px 8px;

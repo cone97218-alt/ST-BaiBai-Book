@@ -2,6 +2,16 @@ import { getContext } from '@/st/context';
 import { normalizeTemplate, type VarTemplate } from '@/memory/types';
 import { reactive, watch } from 'vue';
 import { DEFAULT_RECALL_INJECTION_DEPTH, normalizeRecallInjectionDepth } from '@/memory/vector/depth';
+import {
+  isStApiAvailable,
+  readStApiProfiles,
+  readStApiRoute,
+  registerStApiConsumers,
+  STAPI_CONSUMERS,
+  writeStApiRoute,
+  type StApiProfile,
+  type StApiRoute,
+} from './stApi';
 
 /**
  * 副 API 设置(全局,跨聊天)。存进 ST 的 extension_settings(→ 服务器 settings.json),
@@ -245,6 +255,12 @@ export interface InjectionSections {
   relativeTime: boolean;
 }
 
+/** ST-API 渠道在百宝书侧可调的调用参数 */
+export type StApiChannelParams = Pick<
+  ApiChannel,
+  'temperature' | 'maxTokens' | 'timeoutSec' | 'stream' | 'excludeParams' | 'reasoningEffort'
+>;
+
 export interface ApiSettings {
   /** 插件总开关。关闭后停止一切自动注入/摘要/总结/隐藏;ST 菜单入口仍在,可重新打开界面再开启。 */
   enabled: boolean;
@@ -257,8 +273,12 @@ export interface ApiSettings {
   /** 向量记忆配置 */
   vector: VectorSettings;
   channels: ApiChannel[];
-  /** 各任务指派的渠道 id */
+  /** 各任务指派的渠道 id;ST-API 接管时为空=自动首条,或 '__main__'=跟随主 API */
   assignments: Record<TaskType, string>;
+  /** ST-API 接管时各任务在 ST-API 路由里覆盖的模型(空=用渠道默认模型) */
+  taskModels: Record<TaskType, string>;
+  /** ST-API 渠道在百宝书侧的调用参数(按 ST-API 渠道 id;ST-API 自身不管这些参数) */
+  stApiChannelParams: Record<string, StApiChannelParams>;
   /** AI 对话三个模式的系统提示词覆盖(留空=用内置);按全局保存 */
   chatPrompts: { free: string; correct: string; init: string };
   /** 对话防剧透权限:开启时提示词带防剧透要求,初始化结果里的字段与改写内容默认折叠 */
@@ -430,6 +450,8 @@ function defaults(): ApiSettings {
     },
     channels: [],
     assignments: { summary: '', resummary: '', chat: '' },
+    taskModels: { summary: '', resummary: '', chat: '' },
+    stApiChannelParams: {},
     chatPrompts: { free: '', correct: '', init: '' },
     chatSpoilerGuard: true,
     chatAllowSettingsEdit: false,
@@ -501,6 +523,34 @@ function normalize(raw: unknown): ApiSettings {
   // prompts 是嵌套对象,展开合并不会补全缺字段,单独兜底(老数据没有 prompts 键时回退默认)
   merged.prompts = { ...d.prompts, ...((raw as Partial<ApiSettings>).prompts ?? {}) };
   merged.assignments = { ...d.assignments, ...((raw as Partial<ApiSettings>).assignments ?? {}) };
+  const rawTaskModels = (raw as Partial<ApiSettings>).taskModels;
+  merged.taskModels = {
+    summary: typeof rawTaskModels?.summary === 'string' ? rawTaskModels.summary.trim() : '',
+    resummary: typeof rawTaskModels?.resummary === 'string' ? rawTaskModels.resummary.trim() : '',
+    chat: typeof rawTaskModels?.chat === 'string' ? rawTaskModels.chat.trim() : '',
+  };
+  const rawStParams = (raw as Partial<ApiSettings>).stApiChannelParams;
+  const stApiChannelParams: Record<string, StApiChannelParams> = {};
+  if (rawStParams && typeof rawStParams === 'object') {
+    for (const [k, v] of Object.entries(rawStParams)) {
+      if (!k || !v || typeof v !== 'object') continue;
+      const o = v as Partial<StApiChannelParams>;
+      stApiChannelParams[k] = {
+        temperature: typeof o.temperature === 'number' && Number.isFinite(o.temperature) ? o.temperature : 1.0,
+        maxTokens: typeof o.maxTokens === 'number' && Number.isFinite(o.maxTokens) ? o.maxTokens : 65535,
+        timeoutSec:
+          typeof o.timeoutSec === 'number' && Number.isFinite(o.timeoutSec) && o.timeoutSec > 0
+            ? Math.floor(o.timeoutSec)
+            : 180,
+        stream: typeof o.stream === 'boolean' ? o.stream : false,
+        excludeParams: Array.isArray(o.excludeParams)
+          ? o.excludeParams.filter((x): x is string => typeof x === 'string')
+          : [],
+        reasoningEffort: typeof o.reasoningEffort === 'string' ? o.reasoningEffort.trim() : '',
+      };
+    }
+  }
+  merged.stApiChannelParams = stApiChannelParams;
   merged.chatPrompts = { ...d.chatPrompts, ...((raw as Partial<ApiSettings>).chatPrompts ?? {}) };
   // 拆分前旧版内置摘要提示词曾被保存成自定义文本的:自动回落内置,避免模块开关被当成「自定义整份模板」而失效
   if (isLegacyDefaultSummaryPrompt(merged.prompts.summary)) merged.prompts.summary = '';
@@ -790,6 +840,12 @@ let sharedChannelsListenerBound = false;
 let sharedExcludesFingerprint = '';
 let sharedExcludesRevision = 0;
 let sharedExcludesListenerBound = false;
+/** ST-API 接管:可用时渠道只读来自 ST-API;不可用时退回本地 channels */
+export const stApiState = reactive<{ active: boolean; channels: ApiChannel[] }>({ active: false, channels: [] });
+let stApiFingerprint = '';
+let stApiBridgeBound = false;
+/** 指派值:明确跟随主 API(ST-API 接管时用来区分「自动首条」) */
+export const MAIN_API_ASSIGNMENT = '__main__';
 
 // hydrate 完成后要通知的订阅者(如 ui.ts:settings 就绪后才能拿到同步过来的主题/导航位置)。
 // 若订阅时已就绪则立刻回调,避免错过时序。
@@ -807,6 +863,8 @@ function applyInto(target: ApiSettings, src: ApiSettings): void {
   target.vector = src.vector;
   target.channels = src.channels;
   target.assignments = src.assignments;
+  target.taskModels = src.taskModels;
+  target.stApiChannelParams = src.stApiChannelParams;
   target.chatPrompts = src.chatPrompts;
   target.chatSpoilerGuard = src.chatSpoilerGuard;
   target.chatAllowSettingsEdit = src.chatAllowSettingsEdit;
@@ -885,6 +943,8 @@ function applySharedChannels(store: SharedChannelsStore): void {
   if (fingerprint === sharedChannelsFingerprint) return;
   apiSettings.channels = store.channels;
   sharedChannelsFingerprint = fingerprint;
+  // ST-API 接管时 assignments 存的是 ST-API 渠道 id,不能按本地渠道清理
+  if (stApiState.active) return;
 
   const ids = new Set(apiSettings.channels.map(channel => channel.id));
   if (apiSettings.assignments.summary && !ids.has(apiSettings.assignments.summary)) {
@@ -917,7 +977,7 @@ function hydrateSharedChannels(legacyChannels: ApiChannel[]): void {
   } else {
     apiSettings.channels = legacyChannels.map(normalizeChannel);
     sharedChannelsFingerprint = channelFingerprint(apiSettings.channels);
-    writeSharedChannels(false);
+    if (!stApiState.active) writeSharedChannels(false);
   }
   bindSharedChannelsListener();
 }
@@ -1054,10 +1114,13 @@ function persist(): void {
   if (!ctx?.extensionSettings) return;
   ctx.extensionSettings[SETTINGS_KEY] = JSON.parse(JSON.stringify(apiSettings));
   const fingerprint = channelFingerprint(apiSettings.channels);
-  if (fingerprint !== sharedChannelsFingerprint) writeSharedChannels();
+  if (!stApiState.active && fingerprint !== sharedChannelsFingerprint) writeSharedChannels();
   // 排除名单有改动 → 同步写共享存储并广播(指纹比对防回环)
   const exFingerprint = excludesFingerprint(apiSettings);
   if (exFingerprint !== sharedExcludesFingerprint) writeSharedExcludes();
+  // ST-API 接管:参数变化刷新渠道;指派变化写回 ST-API 路由
+  refreshStApiState();
+  syncRoutesToStApi();
   ctx.saveSettingsDebounced?.();
 }
 
@@ -1108,6 +1171,8 @@ export function hydrateSettings(): void {
     }
   }
 
+  // 先判定 ST-API 是否接管,再处理本地共享渠道(接管时 assignments 是 ST-API id,不能被本地渠道清理)
+  refreshStApiState();
   hydrateSharedChannels(apiSettings.channels);
 
   // 播种内置默认条目名规则:仅当从未发放过(老用户/新用户首次)才补进列表,并置标记 + 落盘。
@@ -1123,6 +1188,9 @@ export function hydrateSettings(): void {
 
   // 排除名单共享存储接管(在播种之后:老用户名单/新播种规则作为种子写入)
   hydrateSharedExcludes();
+
+  // ST-API 接管:读路由、注册消费方、开始监听
+  bindStApiBridge();
 
   ready = true;
   for (const cb of readyCbs.splice(0)) {
@@ -1303,10 +1371,136 @@ export function engineActiveHere(): boolean {
   return apiSettings.enabled && !isCurrentChatExcluded();
 }
 
+/** 当前生效的渠道列表:ST-API 接管时为 ST-API 渠道,否则为本地渠道 */
+export function getEffectiveChannels(): ApiChannel[] {
+  return stApiState.active ? stApiState.channels : apiSettings.channels;
+}
+
 export function getChannelForTask(task: TaskType): ApiChannel | null {
+  const rawId = apiSettings.assignments[task];
+  if (rawId === MAIN_API_ASSIGNMENT) return null;
+  if (stApiState.active) {
+    const channels = stApiState.channels;
+    if (!channels.length) return null;
+    const ch = (rawId && channels.find(c => c.id === rawId)) || channels[0];
+    if (!ch) return null;
+    const model = (apiSettings.taskModels[task] ?? '').trim() || ch.model;
+    return model && model !== ch.model ? { ...ch, model } : ch;
+  }
+  if (!rawId) return null;
+  return apiSettings.channels.find(c => c.id === rawId) ?? null;
+}
+
+/* ============ ST-API 接管(只读渠道 + 三任务路由双向同步) ============ */
+
+function stApiDefaults(): StApiChannelParams {
+  return { temperature: 1.0, maxTokens: 65535, timeoutSec: 180, stream: false, excludeParams: [], reasoningEffort: '' };
+}
+
+function buildStApiChannels(profiles: StApiProfile[]): ApiChannel[] {
+  return profiles.map(p => {
+    const base: ApiChannel = {
+      id: p.id,
+      name: p.name,
+      url: p.url,
+      key: p.key,
+      model: p.model || p.models[0] || '',
+      ...stApiDefaults(),
+    };
+    const ov = apiSettings.stApiChannelParams[p.id];
+    if (ov) {
+      if (Number.isFinite(ov.temperature)) base.temperature = ov.temperature;
+      if (Number.isFinite(ov.maxTokens)) base.maxTokens = ov.maxTokens;
+      if (Number.isFinite(ov.timeoutSec) && ov.timeoutSec > 0) base.timeoutSec = Math.floor(ov.timeoutSec);
+      if (typeof ov.stream === 'boolean') base.stream = ov.stream;
+      if (Array.isArray(ov.excludeParams)) base.excludeParams = ov.excludeParams.filter(x => typeof x === 'string');
+      if (typeof ov.reasoningEffort === 'string') base.reasoningEffort = ov.reasoningEffort;
+    }
+    return base;
+  });
+}
+
+/** 重新读取 ST-API 渠道;有变化才更新 reactive 状态 */
+export function refreshStApiState(): void {
+  const active = isStApiAvailable();
+  const channels = active ? buildStApiChannels(readStApiProfiles()) : [];
+  const fp = JSON.stringify(channels);
+  if (stApiState.active === active && fp === stApiFingerprint) return;
+  stApiState.active = active;
+  stApiState.channels = channels;
+  stApiFingerprint = fp;
+}
+
+function currentRouteForTask(task: TaskType): StApiRoute {
   const id = apiSettings.assignments[task];
-  if (!id) return null;
-  return apiSettings.channels.find(c => c.id === id) ?? null;
+  if (!id || id === MAIN_API_ASSIGNMENT) return { profileId: '', model: '' };
+  if (stApiState.active && !stApiState.channels.some(c => c.id === id)) return { profileId: '', model: '' };
+  return { profileId: id, model: (apiSettings.taskModels[task] ?? '').trim() };
+}
+
+function syncRoutesToStApi(): void {
+  if (!stApiState.active) return;
+  for (const def of STAPI_CONSUMERS) {
+    writeStApiRoute(def.task, currentRouteForTask(def.task));
+  }
+}
+
+function applyRoutesFromStApi(): void {
+  if (!stApiState.active) return;
+  const ids = new Set(stApiState.channels.map(c => c.id));
+  for (const def of STAPI_CONSUMERS) {
+    const route = readStApiRoute(def.task);
+    if (route.profileId && (ids.has(route.profileId) || !ids.size)) {
+      if (apiSettings.assignments[def.task] !== route.profileId) apiSettings.assignments[def.task] = route.profileId;
+    }
+    if (route.model && apiSettings.taskModels[def.task] !== route.model) apiSettings.taskModels[def.task] = route.model;
+  }
+}
+
+function ensureStApiAssignments(): void {
+  if (!stApiState.active) return;
+  const ids = new Set(stApiState.channels.map(c => c.id));
+  if (!ids.size) return;
+  for (const task of ['summary', 'resummary', 'chat'] as TaskType[]) {
+    const id = apiSettings.assignments[task];
+    if (id && id !== MAIN_API_ASSIGNMENT && !ids.has(id)) apiSettings.assignments[task] = '';
+  }
+}
+
+function refreshStApiBridge(): void {
+  const was = stApiState.active;
+  refreshStApiState();
+  if (!stApiState.active) return;
+  if (!was) applyRoutesFromStApi();
+  ensureStApiAssignments();
+  syncRoutesToStApi();
+}
+
+function bindStApiBridge(): void {
+  refreshStApiState();
+  if (stApiState.active) {
+    applyRoutesFromStApi();
+    ensureStApiAssignments();
+    syncRoutesToStApi();
+  }
+  registerStApiConsumers(
+    task => currentRouteForTask(task),
+    (task, route) => {
+      apiSettings.assignments[task] = route.profileId || '';
+      apiSettings.taskModels[task] = route.model;
+    },
+  );
+  if (stApiBridgeBound) return;
+  stApiBridgeBound = true;
+  if (typeof window === 'undefined') return;
+  const refresh = () => refreshStApiBridge();
+  for (const ev of ['stapi:route-changed', 'stapi:route-updated-from-ext', 'stapi:consumers-changed', 'stapi:active-changed']) {
+    window.addEventListener(ev, refresh);
+  }
+  window.addEventListener('focus', refresh);
+  document?.addEventListener?.('visibilitychange', refresh);
+  // ST-API 改渠道信息时不会发 DOM 事件:低频轮询兜底(数据很小,指纹没变就什么都不做)
+  setInterval(refresh, 2500);
 }
 
 /**

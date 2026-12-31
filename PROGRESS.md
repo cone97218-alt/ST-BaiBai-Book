@@ -623,3 +623,25 @@
 - 原因:不是设计值。`estimateRequestTokens` 构建上下文失败时静默返回 `{system:0, history:0}`,界面显示「总 0 tokens」。纠正变量模式下最新 AI 楼还没有摘要(或当前聊天没有 AI 回复)、初始化模式没有绑定世界书时,`buildSystemFor` 会抛错,就会得到 0。
 - 修复:`estimateRequestTokens` 返回 `error?`;估算失败时界面显示 `— tokens`,悬停提示「暂时无法估算:<原因>」(如「最新楼还没有摘要,请先摘要后再纠正变量」),不再显示误导性的 0。
 - 全量 19 文件 286 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;未 commit/push。
+
+---
+
+## 45. 页面切换布局抖动 + 对话消息全宽文档式（2026-12-31）
+
+- **切 tab 时聊天页被拽窄**:`App.vue` 的 `<main :class="{ 'is-chat': current.id === 'chat' }">` 在切走瞬间就按新页改了布局类,但页面过渡是 out-in,旧聊天页还在离场,期间丢失 `.is-chat`(padding/overflow/flex)被重新排版。改为 `bodyIsChat` 跟随「正在显示的页」:切换时先保持旧布局,`Transition @after-leave` 后再切到新布局;两个方向(聊天→设置、设置→聊天)都不再闪动。
+- **对话气泡全宽(文档式)**:`.bbs-chat-list` 去掉左右内边距;`.bbs-chat-bubble` 改为 `width:100%; max-width:none; border-radius:0; border-left/right:0`,左右撑满;仍保留用户/助手底色区分;编辑态同步全宽;移动端去掉 88% 限制、左右 padding 归零。
+- 全量 19 文件 286 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;未 commit/push。
+
+---
+
+## 46. ST-API 接管百宝书 API 设置（2026-12-31）
+
+- **ST-API 桥接**（新增 `src/api/stApi.ts`）：只读读取 `extensionSettings.apiVault.profiles`；读写 `apiVault.extensionRoutes`；向 `window.__STAPI_CONSUMERS__` 注册三个消费方：`baibai-book-summary`（柏宝书 · 摘要）、`baibai-book-resummary`（柏宝书 · 总结）、`baibai-book-chat`（柏宝书 · 对话），并派发 `stapi:consumers-changed` / `stapi:route-updated-from-ext`。
+- **设置接管**（`src/api/settings.ts`）：
+  - 新增 `taskModels`（各任务在 ST-API 路由覆盖的模型）、`stApiChannelParams`（ST-API 渠道在百宝书侧的调用参数:温度/最大 token/超时/流式/排除参数/思考强度）。
+  - `stApiState` 响应式状态；`refreshStApiState` 读取 ST-API 渠道并映射成 `ApiChannel`（合并参数覆盖）；`getEffectiveChannels()` / `getChannelForTask()`：ST-API 可用时渠道来自 ST-API（指派为空=自动首条，`__main__`=跟随主 API），不可用时退回本地渠道（含共享 `baibai_api_channels` 兜底）。
+  - 启动时读 ST-API 路由写入指派与模型，并清理失效指派；监听 `stapi:*` 事件 + focus/visibility + 2.5s 轮询同步；指派/参数变化时写回 ST-API 路由并广播。ST-API 接管时不再写入共享本地渠道存储，也不按本地渠道清理指派。
+- **界面**：
+  - 设置 → 副 API：渠道列表只读来自 ST-API，隐藏「添加渠道」并提示到 ST-API 管理；点条目打开「ST-API 渠道参数」弹窗（只读显示渠道信息，可改百宝书调用参数）；指派下拉在接管时为「自动（ST-API 首条）/ 跟随主 API / 各 ST-API 渠道」。
+  - 对话页设置弹窗：渠道下拉同样适配 ST-API，提示文案随接管状态变化。
+- 测试：新增 `src/api/stApi.test.ts`（渠道读取过滤、路由读写广播、接管映射/参数与模型覆盖/自动首条/跟随主 API、不可用回退本地）；全量 20 文件 291 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.0。

@@ -4,7 +4,7 @@ import NavBar from '@/components/NavBar.vue';
 import FloatingOrb from '@/components/FloatingOrb.vue';
 import { getPage } from '@/pages/registry';
 import { closeBook, cycleTheme, lastOpenedAt, modalHost, THEMES, ui } from '@/state/ui';
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 
 // 题首主题按钮:显示「下一个」主题的图标与名,点击即切换到它
 const nextTheme = computed(() => {
@@ -27,6 +27,18 @@ const navPlacement = computed<'top' | 'bottom'>(() => {
 });
 
 const current = computed(() => getPage(ui.activePage));
+
+// 内容区布局(是否对话页)跟随「正在显示的页」而不是「刚切换到的页」:
+// 页面切换是 out-in 过渡,旧页离场动画期间如果立刻把 is-chat 切掉/加上,
+// 旧页会瞬间换一套 padding/overflow 布局,看起来像被拽窄了一下。
+const bodyIsChat = ref(current.value.id === 'chat');
+let pendingChat = bodyIsChat.value;
+watch(current, c => {
+  pendingChat = c.id === 'chat';
+});
+function onPageAfterLeave(): void {
+  bodyIsChat.value = pendingChat;
+}
 
 // —— 遮罩点击关闭:仅当按下与松开都在遮罩本身。
 // 避免:1) 移动端打开手势的合成 click 穿透秒关;2) 窗内按下拖到窗外误关。
@@ -131,8 +143,8 @@ const windowStyle = computed(() => {
 
             <NavBar v-if="navPlacement === 'top'" placement="top" :narrow="narrowFlag" />
 
-            <main class="bbs-body" :class="{ 'is-chat': current.id === 'chat' }">
-              <Transition name="bbs-page" mode="out-in">
+            <main class="bbs-body" :class="{ 'is-chat': bodyIsChat }">
+              <Transition name="bbs-page" mode="out-in" @after-leave="onPageAfterLeave">
                 <component :is="current.component" :key="current.id" />
               </Transition>
             </main>
