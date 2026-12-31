@@ -47,6 +47,11 @@ const TIER_ORDER: VarTier[] = ['global', 'char', 'chat'];
 const varTab = ref<'custom' | 'mvu'>(apiSettings.ui.varsTab === 'mvu' ? 'mvu' : 'custom');
 const mvuTakeoverOn = ref(isMvuTakeoverHere());
 const mvuImmediateOn = ref(isImmediateSummaryHere());
+/** 每次变量更新(成功/失败)左上角弹窗提示(全局开关,存 apiSettings.mvuUpdateNotify) */
+const mvuNotifyOn = ref(apiSettings.mvuUpdateNotify === true);
+function onMvuNotifyToggle(): void {
+  apiSettings.mvuUpdateNotify = mvuNotifyOn.value === true;
+}
 const mvuRuleDraft = ref(currentCharMvuRule());
 const mvuRuleSaved = ref(currentCharMvuRule());
 const mvuMacroOn = ref(isMvuMacroExpandHere());
@@ -204,6 +209,7 @@ watch(
     mvuRuleDraft.value = currentCharMvuRule();
     mvuRuleSaved.value = currentCharMvuRule();
     mvuMacroOn.value = isMvuMacroExpandHere();
+    mvuNotifyOn.value = apiSettings.mvuUpdateNotify === true;
     if (varTab.value === 'mvu') void refreshMvuPreview();
   },
 );
@@ -498,7 +504,9 @@ function applyImport() {
     <div v-else class="bbs-mvu-panel">
       <div class="bbs-mvu-top">
         <p class="bbs-modal-hint">按角色卡保存,换卡互不影响。由柏宝书的副 API 顺便更新 MVU 变量,状态栏照常读取。</p>
-        <button class="bbs-mini-btn" type="button" title="复制诊断日志(含引擎检测、上次写回、最近日志)" @click="copyMvuDiag">复制诊断</button>
+        <button class="bbs-mvu-edit" type="button" title="复制诊断日志(含引擎检测、上次写回、最近日志)" aria-label="复制诊断日志" @click="copyMvuDiag">
+          <Icon name="copy" />
+        </button>
         <button class="bbs-mvu-edit" type="button" title="编辑当前 MVU 变量" aria-label="编辑当前 MVU 变量" @click="openMvuEdit">
           <Icon name="edit" />
         </button>
@@ -532,6 +540,11 @@ function applyImport() {
           <input v-model="mvuImmediateOn" type="checkbox" class="bbs-checkbox" @change="onMvuImmediateToggle" />
         </label>
         <p class="bbs-modal-hint">AI 新回复落定就立刻摘要该楼并写回 MVU 变量。</p>
+        <label class="bbs-mvu-row">
+          <span class="bbs-var-sub">每次变量更新弹窗提示</span>
+          <input v-model="mvuNotifyOn" type="checkbox" class="bbs-checkbox" @change="onMvuNotifyToggle" />
+        </label>
+        <p class="bbs-modal-hint">开启后每次变量更新(无论成功还是失败)都会在页面左上角弹出一个小提示,可点 × 关闭;全局生效,不分角色。</p>
       </Collapsible>
 
       <Collapsible :title="'MVU 变量规则 · ' + (mvuRuleSaved ? '已手动填写' : '自动读取世界书')" :open="false">

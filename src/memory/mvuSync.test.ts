@@ -545,3 +545,34 @@ describe('restoreMvuCommandForFloor(撤回纠正)', () => {
     expect(mes).not.toContain("cash', 20");
   });
 });
+
+describe('变量更新弹窗提示(apiSettings.mvuUpdateNotify)', () => {
+  it('开启时成功与失败都会调用左上角 toastUpdate;关闭时不调用', async () => {
+    const toastMod = await import('@/st/toast');
+    const spy = vi.spyOn(toastMod, 'toastUpdate').mockImplementation(() => {});
+    const chat = [msg(true), msg(false, leafWithUpdate('add a 5'))];
+    useCtx(chat);
+    fakeMvu.store.set(0, { stat_data: { a: 0 } });
+    fakeMvu.store.set(1, { stat_data: { a: 0 } });
+
+    // 默认关闭:不弹
+    settings.apiSettings.mvuUpdateNotify = false;
+    await recomputeMvuFrom(1);
+    expect(spy).not.toHaveBeenCalled();
+
+    // 开启:成功 → success
+    settings.apiSettings.mvuUpdateNotify = true;
+    try {
+      chat[1] = msg(false, leafWithUpdate('add a 2'));
+      await recomputeMvuFrom(1);
+      expect(spy).toHaveBeenCalledWith(expect.stringContaining('MVU 变量已更新'), 'success');
+
+      // 失败(无 window.Mvu 且非适配卡)→ error,带原因
+      (globalThis as unknown as { window: Record<string, unknown> }).window = { TavernHelper: fakeTh };
+      await recomputeMvuFrom(1);
+      expect(spy).toHaveBeenCalledWith(expect.stringContaining('MVU 未写回'), 'error');
+    } finally {
+      settings.apiSettings.mvuUpdateNotify = false;
+    }
+  });
+});

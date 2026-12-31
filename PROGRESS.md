@@ -1069,3 +1069,16 @@
 - EJS 渲染失败会记一条 `worldbook` 级诊断日志（含条目名）。`renderWorldInfoTemplates` 开关（注入设置）仍可整体关闭 EJS/宏渲染；初始化模式继续读世界书原文（供 AI 改写，不渲染 EJS）。
 - 已知限制：全局 `EjsTemplate.evalTemplate` 固定 `STATE.isDryRun=false`，含 `setvar` 的条目每次摘要渲染仍可能写入变量（无法从外部改 dryRun）；`precacheVariables` 会顺带给未初始化变量的楼克隆上一楼变量（该插件自身行为，不保存聊天）。
 - 测试：新增 `src/memory/worldbookEjs.test.ts`（4 例：stateFloor 透传 message_id/runID + 空输出条目被丢弃、`'latest'` 不带 message_id、缺省取最后 target 楼、开关关闭保留原文）。全量 23 文件 335 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.35；已 commit 并 push 到 `main`。
+
+---
+
+## 85. 变量更新弹窗提示开关 + MVU 页「复制诊断」改图标（2027-01-01）
+
+- 新增全局设置 `apiSettings.mvuUpdateNotify`（默认关；接口/默认值/合并/导入导出同步补齐）。
+- 变量页 → MVU 变量 → 「接管设置」新增开关「每次变量更新弹窗提示」；开启后每次变量写回（成功 / 无变化 / 未写回失败）都会弹左上角小提示，由 `mvuSync.recordWrite` 统一触发：
+  - `updated` → 成功：`MVU 变量已更新 · 第 N 楼`（卡引擎带「（写回正文）」）；
+  - 有 `reason` → 失败：`MVU 未写回 · <原因>`；无 `reason` 但有命令 → `MVU 变量无变化 · 第 N 楼`；否则 `MVU 本次没有变量更新`。
+  - 补充失败原因：卡引擎 `writeMessageBody` 失败、标准 MVU `writeMvuData` 失败时记 `第 N 楼…失败` 进 `reason`。
+- 新增 `st/toast.ts toastUpdate()`：独立 `.bbs-upd-toast-host` 固定在页面左上角（`left:12px; top:12px`），小巧圆角 + 类型色点 + `×` 关闭按钮，`white-space: nowrap` 单行不换行（超长省略号，悬停看全文），最多同时 4 条，按类型 3.2~5.2 秒自动消失。
+- 变量页 MVU 页签顶部「复制诊断」文字按钮改为小图标按钮（`Icon name="copy"`，title「复制诊断日志」）。
+- 测试：`mvuSync.test.ts` 新增 1 例（开关关闭不弹；开启后成功 success、失败 error 带原因）。全量 23 文件 336 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.36；已 commit 并 push 到 `main`。

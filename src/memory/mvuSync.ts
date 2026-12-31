@@ -11,10 +11,10 @@
  * 读写接口:优先 window.Mvu(getMvuData / replaceMvuData / parseMessage),缺失时降级到
  * window.TavernHelper(getVariables / replaceVariables,无 parseMessage 则无法解析命令)。
  */
-import { engineActiveHere, currentCharName, isMvuMacroExpandHere, isMvuTakeoverHere } from '@/api/settings';
+import { engineActiveHere, currentCharName, isMvuMacroExpandHere, isMvuTakeoverHere, apiSettings } from '@/api/settings';
 import { diagError, diagInfo, diagWarn, registerDiagEnvProvider } from '@/core/diag';
 import { getContext, setMessageText, type STMessage } from '@/st/context';
-import { toast } from '@/st/toast';
+import { toast, toastUpdate } from '@/st/toast';
 import { PLUGIN_VERSION } from '@/version';
 
 interface MvuOption {
@@ -562,6 +562,20 @@ function recordWrite(info: MvuWriteInfo): void {
   for (const cb of writeSubs) {
     try { cb(info); } catch { /* ignore */ }
   }
+  // 每次变量更新(成功或失败)的左上角小提示:开关在变量页 → MVU 变量 → 接管设置
+  if (apiSettings.mvuUpdateNotify === true) {
+    try {
+      if (info.status === 'updated') {
+        toastUpdate(`MVU 变量已更新 · 第 ${info.floors.join('、')} 楼${info.mode === 'card' ? '（写回正文）' : ''}`, 'success');
+      } else if (info.reason) {
+        toastUpdate(`MVU 未写回 · ${info.reason}`, 'error');
+      } else if (info.updates.length) {
+        toastUpdate(`MVU 变量无变化 · 第 ${info.updates.map(u => u.floor).join('、')} 楼`, 'warning');
+      } else {
+        toastUpdate('MVU 本次没有变量更新', 'info');
+      }
+    } catch { /* 提示失败不影响写回 */ }
+  }
 }
 
 let running: Promise<number[]> | null = null;
@@ -634,6 +648,7 @@ async function recomputeCardEngine(startFloor: number, skipLeafless = false): Pr
   const start = Math.max(0, Math.min(startFloor, chat.length - 1));
   const chatLoose = chat as unknown as Array<Record<string, unknown>>;
   const changed: number[] = [];
+  const failed: number[] = [];
   const updates: { floor: number; text: string }[] = [];
   for (let f = start; f < chat.length; f++) {
     if ((ctx.getCurrentChatId?.() ?? '') !== chatId) break;
@@ -649,10 +664,12 @@ async function recomputeCardEngine(startFloor: number, skipLeafless = false): Pr
     const target = desired ? `${base}\n\n${desired}` : base;
     if (target === current) continue;
     if (await writeMessageBody(f, target)) changed.push(f);
+    else failed.push(f);
   }
   if (!changed.length) {
-    diagInfo('mvu', `卡引擎:无改动(扫描第 ${start}~${chat.length - 1} 楼,带命令 ${updates.length} 条)`);
-    recordWrite({ at: Date.now(), mode: 'card', status: 'noop', floors: [], updates });
+    const reason = failed.length ? `第 ${failed.join('、')} 楼正文写回失败` : undefined;
+    diagInfo('mvu', `卡引擎:无改动(扫描第 ${start}~${chat.length - 1} 楼,带命令 ${updates.length} 条)${reason ? ` · ${reason}` : ''}`);
+    recordWrite({ at: Date.now(), mode: 'card', status: 'noop', floors: [], updates, ...(reason ? { reason } : {}) });
     return [];
   }
   // 通知卡脚本重算(它监听 message_updated / message_edited → 从该楼起重放状态链 → 刷新状态栏)
@@ -704,6 +721,7 @@ async function recomputeOnce(startFloor: number, skipLeafless = false): Promise<
   let prev: Record<string, unknown> = cloneJson(baseData);
 
   const written: number[] = [];
+  const failed: number[] = [];
   const updates: { floor: number; text: string }[] = [];
   const chatLoose = chat as unknown as Array<Record<string, unknown>>;
   for (let f = start; f < chat.length; f++) {
@@ -730,16 +748,18 @@ async function recomputeOnce(startFloor: number, skipLeafless = false): Promise<
     if (!deepEqual(existing.stat_data, next.stat_data)) {
       const ok = await writeMvuData(next, { type: 'message', message_id: f });
       if (ok) written.push(f);
+      else failed.push(f);
     }
     prev = next;
   }
   if ((ctx.getCurrentChatId?.() ?? '') === chatId) await refreshMessages(written);
+  const failReason = !written.length && failed.length ? `第 ${failed.join('、')} 楼写入 MVU 变量失败` : undefined;
   diagInfo(
     'mvu',
-    `标准 MVU 写回:写入第 ${written.length ? written.join('、') : '(无变化)'} 楼`,
+    `标准 MVU 写回:写入第 ${written.length ? written.join('、') : '(无变化)'} 楼${failReason ? ` · ${failReason}` : ''}`,
     updates.length ? updates.map(u => `#${u.floor}: ${u.text}`).join('\n') : `扫描第 ${start}~${chat.length - 1} 楼,无命令`,
   );
-  recordWrite({ at: Date.now(), mode: 'mvu', status: written.length ? 'updated' : 'noop', floors: written, updates });
+  recordWrite({ at: Date.now(), mode: 'mvu', status: written.length ? 'updated' : 'noop', floors: written, updates, ...(failReason ? { reason: failReason } : {}) });
   return written;
 }
 

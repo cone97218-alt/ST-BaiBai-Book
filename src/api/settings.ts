@@ -348,6 +348,8 @@ export interface ApiSettings {
    *  EJS(<% %>),让「按好感度切换人设」等动态条目拿到成品而非原文。副作用:含写变量的 EJS 每次摘要
    *  都会额外执行一次,污染变量状态——遇到这类世界书可关掉。未装 ST-Prompt-Template 时仅展开宏。 */
   renderWorldInfoTemplates: boolean;
+  /** 每次 MVU 变量更新(成功或失败)都在页面左上角弹出一个小提示(可关闭、单行不换行);默认关 */
+  mvuUpdateNotify: boolean;
   /** 叶子摘要积累到 N 条时,压成一条 L1 总结(L0→L1 阈值,0=关闭) */
   leafBatchThreshold: number;
   /**
@@ -509,6 +511,7 @@ function defaults(): ApiSettings {
     excludedWorldInfoPatterns: [],
     wiPatternsSeeded: false,
     renderWorldInfoTemplates: true,
+    mvuUpdateNotify: false,
     leafBatchThreshold: 12,
     leafKeepRecent: 3,
     resummaryThreshold: 6,
@@ -678,6 +681,7 @@ function normalize(raw: unknown): ApiSettings {
   // 渲染世界书模板:布尔,缺失(老数据无此键)回退 true(默认开,让动态世界书条目拿到成品)
   merged.renderWorldInfoTemplates =
     typeof merged.renderWorldInfoTemplates === 'boolean' ? merged.renderWorldInfoTemplates : true;
+  merged.mvuUpdateNotify = merged.mvuUpdateNotify === true;
   // 注入设置:嵌套对象,逐字段兜底(老数据没有 injection 键时全回退 true = 老行为不变)
   const ri = ((raw as Partial<ApiSettings>).injection ?? {}) as Partial<InjectionSections>;
   const rpf = (ri.protagonistFields ?? {}) as Partial<ProtagonistFieldSettings>;
@@ -944,6 +948,7 @@ function applyInto(target: ApiSettings, src: ApiSettings): void {
   target.excludedWorldInfoPatterns = src.excludedWorldInfoPatterns;
   target.wiPatternsSeeded = src.wiPatternsSeeded;
   target.renderWorldInfoTemplates = src.renderWorldInfoTemplates;
+  target.mvuUpdateNotify = src.mvuUpdateNotify;
   target.leafBatchThreshold = src.leafBatchThreshold;
   target.leafKeepRecent = src.leafKeepRecent;
   target.resummaryThreshold = src.resummaryThreshold;

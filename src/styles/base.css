@@ -205,6 +205,87 @@
   word-break: break-word;
 }
 
+/* —— 左上角变量更新小提示(单行不换行、可点 × 关闭) —— */
+.bbs-upd-toast-host {
+  position: fixed;
+  left: 12px;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  z-index: 10060;
+  pointer-events: none;
+  max-width: min(78vw, 380px);
+}
+.bbs-upd-toast {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 4px 4px 9px;
+  border: 1px solid var(--bbs-line-strong);
+  border-radius: 9px;
+  background: var(--bbs-surface);
+  color: var(--bbs-ink);
+  box-shadow: var(--bbs-shadow);
+  font-family: var(--bbs-font-sans);
+  font-size: 12px;
+  line-height: 1.3;
+  pointer-events: auto;
+  opacity: 0;
+  transform: translateX(-8px);
+  transition:
+    opacity 0.18s var(--bbs-ease),
+    transform 0.18s var(--bbs-ease);
+}
+.bbs-upd-toast.is-show {
+  opacity: 1;
+  transform: translateX(0);
+}
+.bbs-upd-toast-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bbs-accent);
+}
+.bbs-upd-toast-success .bbs-upd-toast-dot {
+  background: oklch(0.62 0.12 150);
+}
+.bbs-upd-toast-error .bbs-upd-toast-dot {
+  background: var(--bbs-danger);
+}
+.bbs-upd-toast-warning .bbs-upd-toast-dot {
+  background: oklch(0.72 0.13 70);
+}
+.bbs-upd-toast-msg {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bbs-upd-toast-x {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--bbs-ink-muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.bbs-upd-toast-x:hover {
+  background: var(--bbs-surface-2);
+  color: var(--bbs-ink);
+}
+
 /* —— 自绘复选框:替换浏览器原生 checkbox —— */
 .bbs-root input[type='checkbox'] {
   appearance: none;
