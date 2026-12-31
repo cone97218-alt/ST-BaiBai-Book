@@ -944,3 +944,11 @@
   - 对话页输入框上方「世界书」按钮只在初始化模式显示;知识库同步说明。
 - **气泡占满 100% 宽度**:`.bbs-chat-bubble` 改回 `width:100%; max-width:none`(移动端同样无 88% 限制),保留 14px 圆角、用户强调色/助手底色;用户消息内容 `text-align:right` 右对齐,编辑时输入框仍左对齐。列表左右 padding 保持 0。
 - 测试:prompts.test.ts 新增 WorldbookPick 仅初始化模式用例;全量 21 文件 318 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;版本 1.5.23。
+
+---
+
+## 73. 上下文附件面板勾选粒度优化（2026-12-31）
+
+- 历史轮次不再把每个字段单独铺开:字段表合并为「字段表(N 项,整表)」一行,需要时点「展开单字段勾选」再逐条勾;世界书改写保留逐条(方便只带其中一两条),并加「整组」勾选;每轮右上角加「整轮」全选/取消。
+- 新增 `ctxAllKeysOf/ctxFieldKeysOf/ctxWbKeysOf/ctxRoundAllOn/ctxGroupAllOn/setCtxCarry/toggleCtxRoundAll/toggleCtxGroup`;勾选后仍即时存会话、刷新预览与 token 估算。
+- 全量 21 文件 318 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;版本 1.5.24。

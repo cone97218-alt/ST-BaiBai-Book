@@ -614,15 +614,47 @@ const ctxInitItems = computed(() => {
 function ctxCurrentOn(key: string): boolean {
   return currentAttachments.value.includes(key);
 }
-function ctxBlocksOf(item: ChatItem): { key: string; label: string }[] {
+function ctxAllKeysOf(item: ChatItem): string[] {
   const init = item.init;
   if (!init) return [];
-  const out: { key: string; label: string }[] = [];
-  if (init.rule.trim()) out.push({ key: 'rule', label: '变量规则' });
-  if (init.vars) out.push({ key: 'vars', label: '自定义变量模板' });
-  init.fields.forEach((f, i) => out.push({ key: `field:${i}`, label: `字段：${f.path}` }));
-  init.worldbookEdits.forEach((e, i) => out.push({ key: `wb:${i}`, label: `世界书改写：${e.world} › ${e.entry}` }));
+  const out: string[] = [];
+  if (init.rule.trim()) out.push('rule');
+  if (init.vars) out.push('vars');
+  init.fields.forEach((_, i) => out.push(`field:${i}`));
+  init.worldbookEdits.forEach((_, i) => out.push(`wb:${i}`));
   return out;
+}
+function ctxFieldKeysOf(item: ChatItem): string[] {
+  return (item.init?.fields ?? []).map((_, i) => `field:${i}`);
+}
+function ctxWbKeysOf(item: ChatItem): string[] {
+  return (item.init?.worldbookEdits ?? []).map((_, i) => `wb:${i}`);
+}
+function ctxRoundAllOn(item: ChatItem): boolean {
+  const keys = ctxAllKeysOf(item);
+  const cur = new Set(item.carryKeys ?? []);
+  return keys.length > 0 && keys.every(k => cur.has(k));
+}
+function ctxGroupAllOn(item: ChatItem, group: string[]): boolean {
+  if (!group.length) return false;
+  const cur = new Set(item.carryKeys ?? []);
+  return group.every(k => cur.has(k));
+}
+async function setCtxCarry(item: ChatItem, keys: string[]): Promise<void> {
+  await setItemCarry(chatState.mode, item.id, keys);
+  scheduleTokenEstimate();
+  if (ctxOpen.value) void refreshCtxPreview();
+}
+function toggleCtxRoundAll(item: ChatItem): void {
+  const keys = ctxAllKeysOf(item);
+  void setCtxCarry(item, ctxRoundAllOn(item) ? [] : keys);
+}
+function toggleCtxGroup(item: ChatItem, group: string[]): void {
+  const cur = new Set(item.carryKeys ?? []);
+  const allOn = group.length > 0 && group.every(k => cur.has(k));
+  if (allOn) group.forEach(k => cur.delete(k));
+  else group.forEach(k => cur.add(k));
+  void setCtxCarry(item, [...cur]);
 }
 async function refreshCtxPreview(): Promise<void> {
   ctxPreviewLoading.value = true;
@@ -655,9 +687,7 @@ function isCarried(item: ChatItem, key: string): boolean {
 async function toggleCarry(item: ChatItem, key: string): Promise<void> {
   const cur = item.carryKeys ?? [];
   const next = cur.includes(key) ? cur.filter(k => k !== key) : [...cur, key];
-  await setItemCarry(chatState.mode, item.id, next);
-  scheduleTokenEstimate();
-  if (ctxOpen.value) void refreshCtxPreview();
+  await setCtxCarry(item, next);
 }
 
 /* ============ AI 建议调整世界书范围(弹窗勾选确认,不自动应用) ============ */
@@ -1373,17 +1403,70 @@ watch(
           <template v-if="ctxInitItems.length">
             <div class="bbs-chat-setting-title bbs-chat-ctx-gap">历史轮次完整结果</div>
             <div v-for="it in ctxInitItems" :key="it.item.id" class="bbs-chat-ctx-round">
-              <div class="bbs-chat-ctx-round-title">第 {{ it.round }} 轮模型 · 初始化结果</div>
-              <label v-for="b in ctxBlocksOf(it.item)" :key="b.key" class="bbs-chat-attach-row bbs-chat-ctx-block">
-                <input
-                  type="checkbox"
-                  :checked="isCarried(it.item, b.key)"
-                  @change="toggleCarry(it.item, b.key)"
-                />
-                <span class="bbs-chat-attach-text">
-                  <span class="bbs-chat-attach-label">{{ b.label }}</span>
-                </span>
+              <div class="bbs-chat-ctx-round-head">
+                <div class="bbs-chat-ctx-round-title">第 {{ it.round }} 轮模型 · 初始化结果</div>
+                <label class="bbs-chat-ctx-all">
+                  <input type="checkbox" :checked="ctxRoundAllOn(it.item)" @change="toggleCtxRoundAll(it.item)" />
+                  <span>整轮</span>
+                </label>
+              </div>
+              <label v-if="it.item.init?.rule.trim()" class="bbs-chat-attach-row bbs-chat-ctx-block">
+                <input type="checkbox" :checked="isCarried(it.item, 'rule')" @change="toggleCarry(it.item, 'rule')" />
+                <span class="bbs-chat-attach-text"><span class="bbs-chat-attach-label">变量规则</span></span>
               </label>
+              <label v-if="it.item.init?.vars" class="bbs-chat-attach-row bbs-chat-ctx-block">
+                <input type="checkbox" :checked="isCarried(it.item, 'vars')" @change="toggleCarry(it.item, 'vars')" />
+                <span class="bbs-chat-attach-text"><span class="bbs-chat-attach-label">自定义变量模板</span></span>
+              </label>
+              <template v-if="it.item.init?.fields.length">
+                <label class="bbs-chat-attach-row bbs-chat-ctx-block">
+                  <input
+                    type="checkbox"
+                    :checked="ctxGroupAllOn(it.item, ctxFieldKeysOf(it.item))"
+                    @change="toggleCtxGroup(it.item, ctxFieldKeysOf(it.item))"
+                  />
+                  <span class="bbs-chat-attach-text">
+                    <span class="bbs-chat-attach-label">字段表（{{ it.item.init.fields.length }} 项，整表）</span>
+                  </span>
+                </label>
+                <details class="bbs-chat-ctx-sub">
+                  <summary>展开单字段勾选</summary>
+                  <label v-for="(f, fi) in it.item.init.fields" :key="fi" class="bbs-chat-attach-row bbs-chat-ctx-block">
+                    <input
+                      type="checkbox"
+                      :checked="isCarried(it.item, `field:${fi}`)"
+                      @change="toggleCarry(it.item, `field:${fi}`)"
+                    />
+                    <span class="bbs-chat-attach-text"><span class="bbs-chat-attach-label">{{ f.path }}</span></span>
+                  </label>
+                </details>
+              </template>
+              <template v-if="it.item.init?.worldbookEdits.length">
+                <label class="bbs-chat-attach-row bbs-chat-ctx-block">
+                  <input
+                    type="checkbox"
+                    :checked="ctxGroupAllOn(it.item, ctxWbKeysOf(it.item))"
+                    @change="toggleCtxGroup(it.item, ctxWbKeysOf(it.item))"
+                  />
+                  <span class="bbs-chat-attach-text">
+                    <span class="bbs-chat-attach-label">世界书改写（{{ it.item.init.worldbookEdits.length }} 条，整组）</span>
+                  </span>
+                </label>
+                <label
+                  v-for="(e, ei) in it.item.init.worldbookEdits"
+                  :key="ei"
+                  class="bbs-chat-attach-row bbs-chat-ctx-block bbs-chat-ctx-indent"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="isCarried(it.item, `wb:${ei}`)"
+                    @change="toggleCarry(it.item, `wb:${ei}`)"
+                  />
+                  <span class="bbs-chat-attach-text">
+                    <span class="bbs-chat-attach-label">{{ e.world }} › {{ e.entry }}</span>
+                  </span>
+                </label>
+              </template>
             </div>
           </template>
         </div>
@@ -2080,6 +2163,39 @@ watch(
   border: 1px solid var(--bbs-line);
   border-radius: var(--bbs-radius-sm);
   background: var(--bbs-surface-2);
+}
+.bbs-chat-ctx-round-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bbs-chat-ctx-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--bbs-ink-soft);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bbs-chat-ctx-all input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+}
+.bbs-chat-ctx-sub {
+  margin: 0;
+  padding: 0 0 0 6px;
+  font-size: 11.5px;
+  color: var(--bbs-ink-muted);
+}
+.bbs-chat-ctx-sub summary {
+  cursor: pointer;
+  user-select: none;
+  padding: 2px 0;
+}
+.bbs-chat-ctx-indent {
+  margin-left: 16px;
 }
 .bbs-chat-ctx-round-title {
   font-size: 12px;
