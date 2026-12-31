@@ -1470,10 +1470,10 @@ watch(
             </div>
           </template>
         </div>
-        <div class="bbs-chat-attach-preview">
-          <div class="bbs-chat-wb-label">已附加内容预览（完整）</div>
+        <details class="bbs-chat-attach-preview">
+          <summary>已附加内容预览（完整）</summary>
           <pre class="bbs-chat-code">{{ ctxPreviewLoading ? '读取中…' : ctxPreview || '（未附加任何内容）' }}</pre>
-        </div>
+        </details>
         <footer class="bbs-modal-foot">
           <button class="bbs-btn bbs-btn-primary" type="button" @click="closeCtxPanel">完成</button>
         </footer>
@@ -1739,7 +1739,7 @@ watch(
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px 0 10px;
+  padding: 14px 8px 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1773,22 +1773,26 @@ watch(
 .bbs-chat-row.assistant {
   justify-content: flex-start;
 }
-/* 对话气泡:左右占满 100%,保留圆角与双色;用户消息内容右对齐 */
+/* 对话气泡:经典气泡排版——用户靠右、AI 靠左,气泡按内容收缩,圆角双色 */
 .bbs-chat-bubble {
-  width: 100%;
-  max-width: none;
+  width: fit-content;
+  max-width: 82%;
   min-width: 0;
-  padding: 10px 12px;
+  padding: 9px 12px;
   border: 1px solid var(--bbs-line);
-  border-radius: 14px;
+  border-radius: 16px;
   background: var(--bbs-surface);
   color: var(--bbs-ink);
+  text-align: left;
 }
 .bbs-chat-row.user .bbs-chat-bubble {
   background: var(--bbs-accent);
   border-color: transparent;
   color: var(--bbs-accent-ink);
-  text-align: right;
+  border-bottom-right-radius: 5px;
+}
+.bbs-chat-row.assistant .bbs-chat-bubble {
+  border-bottom-left-radius: 5px;
 }
 .bbs-chat-row.user .bbs-chat-edit {
   text-align: left;
@@ -2207,14 +2211,21 @@ watch(
   background: var(--bbs-surface);
 }
 .bbs-chat-attach-preview {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  border: 1px solid var(--bbs-line);
+  border-radius: var(--bbs-radius-sm);
+  background: var(--bbs-surface-2);
+  padding: 6px 8px;
+  font-size: 12.5px;
+  color: var(--bbs-ink-soft);
+}
+.bbs-chat-attach-preview > summary {
+  cursor: pointer;
+  user-select: none;
 }
 .bbs-chat-attach-preview .bbs-chat-code {
   max-height: 34vh;
   overflow: auto;
-  margin: 0;
+  margin: 6px 0 0;
 }
 .bbs-chat-wb-filter .bbs-icon {
   font-size: 12px;
@@ -2797,11 +2808,14 @@ watch(
 
 @media (max-width: 640px) {
   .bbs-chat-bubble {
+    max-width: 86%;
+    padding: 9px 11px;
+  }
+  .bbs-chat-bubble.is-editing {
     max-width: none;
-    padding: 9px 10px;
   }
   .bbs-chat-list {
-    padding: 10px 0 8px;
+    padding: 10px 8px 8px;
   }
   .bbs-chat-head {
     padding: 5px 6px;

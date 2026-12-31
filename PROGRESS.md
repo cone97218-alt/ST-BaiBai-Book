@@ -952,3 +952,15 @@
 - 历史轮次不再把每个字段单独铺开:字段表合并为「字段表(N 项,整表)」一行,需要时点「展开单字段勾选」再逐条勾;世界书改写保留逐条(方便只带其中一两条),并加「整组」勾选;每轮右上角加「整轮」全选/取消。
 - 新增 `ctxAllKeysOf/ctxFieldKeysOf/ctxWbKeysOf/ctxRoundAllOn/ctxGroupAllOn/setCtxCarry/toggleCtxRoundAll/toggleCtxGroup`;勾选后仍即时存会话、刷新预览与 token 估算。
 - 全量 21 文件 318 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;版本 1.5.24。
+
+---
+
+## 74. 气泡排版改回经典聊天样式 + 上下文预览折叠（2026-12-31）
+
+- 气泡:之前做成「全宽 100% + 用户文字右对齐」像一条色块,不合理;改回经典聊天气泡:
+  - 用户消息靠右、AI 靠左(行 `justify-content: flex-end/flex-start`);
+  - 气泡按内容收缩:`width: fit-content; max-width: 82%`(移动端 86%),编辑时仍全宽;
+  - 圆角 16px,用户右下角 5px、AI 左下角 5px 做出气泡尾角;用户强调色 / 助手普通底色;
+  - 气泡内文字恢复左对齐;消息列表左右留 8px 边距。
+- 上下文面板的「已附加内容预览（完整）」改成 `<details>` 折叠条,默认收起,展开才显示预览。
+- 全量 21 文件 318 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;版本 1.5.25。
