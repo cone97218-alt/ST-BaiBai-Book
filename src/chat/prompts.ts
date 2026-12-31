@@ -173,6 +173,8 @@ export function systemPromptFor(mode: ChatMode): string {
   if (apiSettings.chatSpoilerGuard) parts.push(SPOILER_GUARD_PROMPT);
   if (apiSettings.chatAllowSettingsEdit) parts.push(settingsEditPrompt());
   if (apiSettings.chatAutoPickWorldbook) parts.push(WORLDBOOK_PICK_PROMPT);
+  const extra = (apiSettings.chatExtraPrompt ?? '').trim();
+  if (extra) parts.push(`【用户补充要求】\n${extra}`);
   return parts.join('\n\n');
 }
 

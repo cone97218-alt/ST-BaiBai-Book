@@ -281,6 +281,8 @@ export interface ApiSettings {
   stApiChannelParams: Record<string, StApiChannelParams>;
   /** AI 对话三个模式的系统提示词覆盖(留空=用内置);按全局保存 */
   chatPrompts: { free: string; correct: string; init: string };
+  /** 对话补充提示词:所有模式共用,固定附在系统提示词末尾(用户随手写的小补丁) */
+  chatExtraPrompt: string;
   /** 对话防剧透权限:开启时提示词带防剧透要求,初始化结果里的字段与改写内容默认折叠 */
   chatSpoilerGuard: boolean;
   /** 对话设置修改权限:开启时助手可以在对话里提出设置修改建议,确认后写回 */
@@ -455,6 +457,7 @@ function defaults(): ApiSettings {
     taskModels: { summary: '', resummary: '', chat: '' },
     stApiChannelParams: {},
     chatPrompts: { free: '', correct: '', init: '' },
+    chatExtraPrompt: '',
     chatSpoilerGuard: true,
     chatAllowSettingsEdit: false,
     chatAutoPickWorldbook: true,
@@ -555,6 +558,7 @@ function normalize(raw: unknown): ApiSettings {
   }
   merged.stApiChannelParams = stApiChannelParams;
   merged.chatPrompts = { ...d.chatPrompts, ...((raw as Partial<ApiSettings>).chatPrompts ?? {}) };
+  merged.chatExtraPrompt = typeof merged.chatExtraPrompt === 'string' ? merged.chatExtraPrompt : '';
   // 拆分前旧版内置摘要提示词曾被保存成自定义文本的:自动回落内置,避免模块开关被当成「自定义整份模板」而失效
   if (isLegacyDefaultSummaryPrompt(merged.prompts.summary)) merged.prompts.summary = '';
   // MVU 接管/立即摘要/手动规则均按角色卡存:只保留有效值(老数据没有这些键时回退空对象)
@@ -869,6 +873,7 @@ function applyInto(target: ApiSettings, src: ApiSettings): void {
   target.taskModels = src.taskModels;
   target.stApiChannelParams = src.stApiChannelParams;
   target.chatPrompts = src.chatPrompts;
+  target.chatExtraPrompt = src.chatExtraPrompt;
   target.chatSpoilerGuard = src.chatSpoilerGuard;
   target.chatAllowSettingsEdit = src.chatAllowSettingsEdit;
   target.chatAutoPickWorldbook = src.chatAutoPickWorldbook;

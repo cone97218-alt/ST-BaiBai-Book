@@ -139,3 +139,21 @@ describe('对话权限开关控制提示词', () => {
     }
   });
 });
+
+describe('对话补充提示词槽位', () => {
+  it('chatExtraPrompt 会附在三种模式系统提示词末尾', () => {
+    const prev = apiSettings.chatExtraPrompt;
+    try {
+      apiSettings.chatExtraPrompt = '回答尽量简短，不要用表格';
+      for (const mode of ['free', 'correct', 'init'] as const) {
+        const p = systemPromptFor(mode);
+        expect(p).toContain('【用户补充要求】');
+        expect(p).toContain('回答尽量简短，不要用表格');
+      }
+      apiSettings.chatExtraPrompt = '   ';
+      expect(systemPromptFor('free')).not.toContain('【用户补充要求】');
+    } finally {
+      apiSettings.chatExtraPrompt = prev;
+    }
+  });
+});

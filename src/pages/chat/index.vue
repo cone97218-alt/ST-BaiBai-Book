@@ -1191,7 +1191,19 @@ watch(
         </div>
 
         <div class="bbs-chat-setting-section">
-          <div class="bbs-chat-setting-title">提示词 <span class="bbs-chat-setting-sub">留空用内置</span></div>
+          <div class="bbs-chat-setting-title">补充提示词 <span class="bbs-chat-setting-sub">三种模式共用，留空不生效</span></div>
+          <label class="bbs-chat-setting-field">
+            <textarea
+              v-model="apiSettings.chatExtraPrompt"
+              class="bbs-chat-prompt"
+              rows="3"
+              placeholder="随手写点固定要求，比如：回答尽量简短、不要用表格、每次先给结论……"
+            ></textarea>
+          </label>
+        </div>
+
+        <div class="bbs-chat-setting-section">
+          <div class="bbs-chat-setting-title">模式提示词 <span class="bbs-chat-setting-sub">留空用内置</span></div>
           <label class="bbs-chat-setting-field">
             <span class="bbs-field-label">自由对话</span>
             <textarea v-model="apiSettings.chatPrompts.free" class="bbs-chat-prompt" rows="3" :placeholder="DEFAULT_CHAT_PROMPTS.free"></textarea>

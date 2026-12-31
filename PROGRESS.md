@@ -717,3 +717,12 @@
 - **`chat/store.ts` 新增 `undoSessionChanges(mode, sessionId)`**:遍历会话内消息,依次撤回 initUndo.rule / initUndo.vars / initUndo.worldbook(batches) / proposal.applied / settingsProposal.applied,汇总 toast(已撤回 N 处修改 / 失败原因)。
 - **世界书「删除」防误删**:初始化结果里 action=delete 的条目默认不勾选,必须用户手动勾选才会真的删除;写回确认弹窗新增红色警告「其中 N 条是删除:会从世界书移除整条(不是禁用),撤回时才会补回」。
 - 全量 21 文件 301 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;未 commit/push。
+
+---
+
+## 54. 对话补充提示词槽位（2026-12-31）
+
+- `apiSettings.chatExtraPrompt`(默认空串):三种模式共用的固定补充提示词,留空不生效。
+- `systemPromptFor` 在基础提示词/知识库/权限附加块之后追加「【用户补充要求】\n<内容>」,三种模式都生效。
+- 对话设置 → 新增「补充提示词（三种模式共用，留空不生效）」文本框,放在模式提示词上方。
+- 测试:prompts.test.ts 新增补充提示词用例;全量 21 文件 302 用例通过;版本 1.5.5。
