@@ -65,8 +65,10 @@ export interface SettingsChangeItem {
 }
 
 export interface WorldbookPickProposal {
-  /** 建议保留的条目键(世界书::条目名);'all' 表示恢复全部 */
+  /** 建议保留的条目键(有 uid 用稳定键);'all' 表示恢复全部 */
   keep: string[] | 'all';
+  /** 键 → 展示名(世界书 › 条目) */
+  labels?: Record<string, string>;
   /** 模型给的理由 */
   reason: string;
   /** 用户已确认应用 */

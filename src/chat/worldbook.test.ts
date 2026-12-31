@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { applyWorldbookEdits, isDynamicMacro, readFullWorldbooks, restoreWorldbookBackup } from './worldbook';
+import { applyWorldbookEdits, isDynamicMacro, readFullWorldbooks, restoreWorldbookBackup, stripBaibaiTitlePrefix, worldbookEntryAllowed, worldbookEntryKey } from './worldbook';
 
 const mem: Record<string, unknown> = {};
 
@@ -226,5 +226,28 @@ describe('isDynamicMacro 动态宏识别', () => {
     for (const m of ['{{user}}', '{{char}}', '{{persona}}', '{{description}}', '{{getvar::x}}', '{{getglobalvar::x}}']) {
       expect(isDynamicMacro(m), m).toBe(false);
     }
+  });
+});
+
+describe('会话世界书过滤键稳定性(标题加【柏宝书】前缀后不丢条目)', () => {
+  it('有 uid 时键用 uid,改名不影响', () => {
+    const before = worldbookEntryKey('书A', 'B', 12);
+    const after = worldbookEntryKey('书A', '【柏宝书】B', 12);
+    expect(before).toBe('书A::#12');
+    expect(after).toBe(before);
+    expect(worldbookEntryAllowed([before], '书A', '【柏宝书】B', 12)).toBe(true);
+  });
+
+  it('旧数据按名字存的键:改名前、改名后(带前缀)都能命中', () => {
+    const legacy = ['书A::B'];
+    expect(worldbookEntryAllowed(legacy, '书A', 'B', 12)).toBe(true);
+    expect(worldbookEntryAllowed(legacy, '书A', '【柏宝书】B', 12)).toBe(true);
+    expect(worldbookEntryAllowed(['书A::#12'], '书A', 'B', 12)).toBe(true);
+    expect(worldbookEntryAllowed(['书A::#12'], '书A', '别的条目', 99)).toBe(false);
+  });
+
+  it('去前缀工具', () => {
+    expect(stripBaibaiTitlePrefix('【柏宝书】B')).toBe('B');
+    expect(stripBaibaiTitlePrefix('B')).toBe('B');
   });
 });

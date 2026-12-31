@@ -20,11 +20,35 @@ export interface WorldbookEntry {
   name: string;
   enabled: boolean;
   content: string;
+  /** 条目 uid(世界书内唯一):会话勾选/过滤用它做稳定键,标题改了也不影响 */
+  uid?: number | string;
 }
 
-/** 会话勾选用的条目键:世界书::条目名 */
-export function worldbookEntryKey(world: string, name: string): string {
-  return `${world}::${name}`;
+/** 会话勾选用的条目键:有 uid 时用 世界书::#uid(标题改了也不变),否则退回 世界书::条目名 */
+export function worldbookEntryKey(world: string, name: string, uid?: number | string): string {
+  const id = uid === undefined || uid === null ? '' : String(uid).trim();
+  return id ? `${world}::#${id}` : `${world}::${name}`;
+}
+
+/** 去掉写回时程序加的【柏宝书】标题前缀 */
+export function stripBaibaiTitlePrefix(title: string): string {
+  return String(title ?? '').replace(/^【柏宝书】\s*/, '').trim();
+}
+
+/** 判断某条目是否在会话勾选范围内(兼容旧数据:世界书::原名 / 带前缀名 / 稳定 uid 键) */
+export function worldbookEntryAllowed(
+  filter: Iterable<string> | Set<string> | string[],
+  world: string,
+  name: string,
+  uid?: number | string,
+): boolean {
+  const set = filter instanceof Set ? filter : new Set(filter);
+  if (set.has(worldbookEntryKey(world, name, uid))) return true;
+  const base = stripBaibaiTitlePrefix(name);
+  if (set.has(`${world}::${name}`)) return true;
+  if (base && base !== name && set.has(`${world}::${base}`)) return true;
+  if (set.has(`${world}::【柏宝书】${base}`)) return true;
+  return false;
 }
 
 export interface WorldbookDump {
@@ -79,11 +103,13 @@ export async function readFullWorldbooks(): Promise<WorldbookDump> {
       const name = String(r.comment ?? r.name ?? '').trim() || '未命名条目';
       const content = typeof r.content === 'string' ? r.content.trim() : '';
       if (!content) continue;
+      const uid = typeof r.uid === 'number' || typeof r.uid === 'string' ? r.uid : undefined;
       entries.push({
         world,
         name,
         enabled: r.enabled !== false && r.disable !== true,
         content,
+        uid,
       });
     }
   }
@@ -309,7 +335,7 @@ export async function applyWorldbookEdits(edits: WorldbookEdit[]): Promise<Apply
 }
 
 function stripBaibaiPrefix(title: string): string {
-  return String(title ?? '').replace(/^【柏宝书】\s*/, '').trim();
+  return stripBaibaiTitlePrefix(title);
 }
 
 /**

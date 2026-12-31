@@ -744,3 +744,15 @@
 - 每条消息操作栏新增两个小按钮:上箭头「回到本条顶部」、下箭头「回到本条底部」;`scrollToMessage(itemId, edge)` 按消息相对消息列表的位置平滑滚动,顶部留 6px、底部对齐到容器底;消息行加 `data-msg-id` 定位。
 - 全局悬浮的「回顶/回底」保持不变。
 - 版本 1.5.7;全量 21 文件 302 用例通过;`vite build` 成功并同步 `dist`。
+
+---
+
+## 57. 修复世界书写回改标题导致会话勾选丢条目（2026-12-31）
+
+- 原因:会话世界书勾选(`session.worldbookFilter`)用 `世界书::条目名` 做键;写回时条目被改名成 `【柏宝书】原名`,勾选键对不上,条目就被过滤掉(表现为 7 条变 4 条)。
+- 修复:
+  - `worldbookEntryKey(world, name, uid)` 改为优先用稳定键 `世界书::#uid`(标题改了不变),无 uid 才退回名字;`readFullWorldbooks` 读取并带上 uid。
+  - 新增 `worldbookEntryAllowed(filter, world, name, uid)`:兼容旧数据按名字存的键,并同时匹配带/不带 `【柏宝书】` 前缀的名字;初始化/自由/纠正规则过滤与勾选弹窗全部改用它。
+  - AI 的 `<WorldbookPick>` 建议在转成会话勾选时把 `世界书::条目名` 解析成稳定 uid 键并记录展示名(labels);弹窗与卡片显示正常名称。
+  - MVU 规则读取 `collectMvuUpdateEntries`/`collectMvuRulesText` 也带 uid 并支持过滤回调传 uid。
+- 测试:worldbook.test.ts 新增 3 例(uid 键改名稳定、旧键兼容带前缀、去前缀);全量 21 文件 305 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;版本 1.5.8。

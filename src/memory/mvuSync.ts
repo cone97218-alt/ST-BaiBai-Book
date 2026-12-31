@@ -44,6 +44,7 @@ export interface MvuEntry {
   name: string;
   enabled: boolean;
   content: string;
+  uid?: number | string;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -316,7 +317,8 @@ export async function collectMvuUpdateEntries(): Promise<MvuEntry[]> {
       if (!/\[mvu_update\]/i.test(name)) continue;
       const content = typeof raw.content === 'string' ? raw.content.trim() : '';
       if (!content) continue;
-      out.push({ world, name, enabled: raw.enabled !== false && raw.disable !== true, content });
+      const uid = typeof raw.uid === 'number' || typeof raw.uid === 'string' ? raw.uid : undefined;
+      out.push({ world, name, enabled: raw.enabled !== false && raw.disable !== true, content, uid });
     }
   }
   entriesCache = { key: cacheKey, at: Date.now(), entries: out };
@@ -324,10 +326,12 @@ export async function collectMvuUpdateEntries(): Promise<MvuEntry[]> {
 }
 
 /** 自动读到的规则正文(各条目内容拼接);读不到返回空串;可传条目过滤(对话会话勾选) */
-export async function collectMvuRulesText(filter?: (world: string, name: string) => boolean): Promise<string> {
+export async function collectMvuRulesText(
+  filter?: (world: string, name: string, uid?: number | string) => boolean,
+): Promise<string> {
   const entries = await collectMvuUpdateEntries();
   return entries
-    .filter(e => !filter || filter(e.world, e.name))
+    .filter(e => !filter || filter(e.world, e.name, e.uid))
     .map(e => e.content)
     .join('\n\n');
 }

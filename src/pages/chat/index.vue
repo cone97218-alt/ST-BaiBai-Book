@@ -50,7 +50,7 @@ import {
 } from '@/chat/store';
 import { formatSettingValue, settingByKey } from '@/chat/settingsPatch';
 import type { ChatItem, ChatMode, InitVars, WorldbookEdit } from '@/chat/types';
-import { readFullWorldbooks, worldbookEntryKey as wbKeyOf } from '@/chat/worldbook';
+import { readFullWorldbooks, worldbookEntryAllowed, worldbookEntryKey as wbKeyOf } from '@/chat/worldbook';
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 
 const MODES: { id: ChatMode; label: string; emptyTitle: string; emptyDesc: string; placeholder: string }[] = [
@@ -240,7 +240,7 @@ function estTokens(text: string): number {
 const wbPickerOpen = ref(false);
 const wbLoading = ref(false);
 const wbSearch = ref('');
-const wbEntries = ref<{ world: string; name: string; enabled: boolean; content: string }[]>([]);
+const wbEntries = ref<{ world: string; name: string; enabled: boolean; content: string; uid?: number | string }[]>([]);
 const wbDraft = reactive<Record<string, boolean>>({});
 const wbFilter = computed(() => activeSession(chatState.mode)?.worldbookFilter);
 const wbFilterLabel = computed(() => {
@@ -255,7 +255,7 @@ const wbDraftStats = computed(() => {
   for (const e of wbEntries.value) {
     const t = estTokens(e.content);
     all += t;
-    if (wbDraft[wbKeyOf(e.world, e.name)] !== false) {
+    if (wbDraft[wbKeyOf(e.world, e.name, e.uid)] !== false) {
       sel += t;
       selCount += 1;
     }
@@ -276,14 +276,14 @@ const wbGrouped = computed(() => {
   }
   return groups;
 });
-function wbDraftIsOn(e: { world: string; name: string }): boolean {
-  return wbDraft[wbKeyOf(e.world, e.name)] !== false;
+function wbDraftIsOn(e: { world: string; name: string; uid?: number | string }): boolean {
+  return wbDraft[wbKeyOf(e.world, e.name, e.uid)] !== false;
 }
-function toggleWbDraft(e: { world: string; name: string }, checked: boolean): void {
-  wbDraft[wbKeyOf(e.world, e.name)] = checked;
+function toggleWbDraft(e: { world: string; name: string; uid?: number | string }, checked: boolean): void {
+  wbDraft[wbKeyOf(e.world, e.name, e.uid)] = checked;
 }
 function setAllWbDraft(checked: boolean): void {
-  for (const e of wbEntries.value) wbDraft[wbKeyOf(e.world, e.name)] = checked;
+  for (const e of wbEntries.value) wbDraft[wbKeyOf(e.world, e.name, e.uid)] = checked;
 }
 async function openWbPicker(): Promise<void> {
   wbPickerOpen.value = true;
@@ -296,7 +296,7 @@ async function openWbPicker(): Promise<void> {
     const filter = activeSession(chatState.mode)?.worldbookFilter;
     const allow = filter ? new Set(filter) : null;
     for (const e of dump.entries) {
-      wbDraft[wbKeyOf(e.world, e.name)] = !allow || allow.has(wbKeyOf(e.world, e.name));
+      wbDraft[wbKeyOf(e.world, e.name, e.uid)] = !allow || worldbookEntryAllowed(allow, e.world, e.name, e.uid);
     }
   } catch {
     wbEntries.value = [];
@@ -308,8 +308,8 @@ function closeWbPicker(): void {
 }
 async function saveWbPicker(): Promise<void> {
   const selected = wbEntries.value
-    .filter(e => wbDraft[wbKeyOf(e.world, e.name)] !== false)
-    .map(e => wbKeyOf(e.world, e.name));
+    .filter(e => wbDraft[wbKeyOf(e.world, e.name, e.uid)] !== false)
+    .map(e => wbKeyOf(e.world, e.name, e.uid));
   const isAll = wbEntries.value.length > 0 && selected.length === wbEntries.value.length;
   await setSessionWorldbookFilter(chatState.mode, isAll ? null : selected);
   wbPickerOpen.value = false;
@@ -611,9 +611,13 @@ function wbPickKeys(item: ChatItem): string[] {
   const p = item.worldbookPick;
   return !p || p.keep === 'all' ? [] : p.keep;
 }
-function wbPickKeyLabel(key: string): string {
+function wbPickKeyLabel(key: string, item?: ChatItem | null): string {
+  const label = item?.worldbookPick?.labels?.[key];
+  if (label) return label;
   const i = key.indexOf('::');
-  return i > 0 ? `${key.slice(0, i)} › ${key.slice(i + 2)}` : key;
+  if (i <= 0) return key;
+  const name = key.slice(i + 2);
+  return name.startsWith('#') ? `${key.slice(0, i)} › #${name.slice(1)}` : `${key.slice(0, i)} › ${name}`;
 }
 function openWbPickModal(item: ChatItem): void {
   if (!item.worldbookPick || item.worldbookPick.applied) return;
@@ -1150,7 +1154,7 @@ watch(
               <p class="bbs-chat-wbpick-sum">
                 <template v-if="item.worldbookPick.keep === 'all'">建议恢复本会话的全部世界书条目</template>
                 <template v-else>
-                  建议本会话保留 {{ item.worldbookPick.keep.length }} 条：{{ item.worldbookPick.keep.slice(0, 6).map(wbPickKeyLabel).join('、') }}{{ item.worldbookPick.keep.length > 6 ? '…' : '' }}
+                  建议本会话保留 {{ item.worldbookPick.keep.length }} 条：{{ item.worldbookPick.keep.slice(0, 6).map(k => wbPickKeyLabel(k, item)).join('、') }}{{ item.worldbookPick.keep.length > 6 ? '…' : '' }}
                 </template>
               </p>
               <div class="bbs-chat-init-actions">
@@ -1389,7 +1393,7 @@ watch(
                   :checked="wbPickDraft[k] !== false"
                   @change="wbPickDraft[k] = ($event.target as HTMLInputElement).checked"
                 />
-                <span class="bbs-chat-wb-name">{{ wbPickKeyLabel(k) }}</span>
+                <span class="bbs-chat-wb-name">{{ wbPickKeyLabel(k, wbPickModalItem) }}</span>
               </label>
             </li>
           </ul>

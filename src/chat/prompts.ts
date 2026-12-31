@@ -14,7 +14,7 @@ import { getContext } from '@/st/context';
 import { MEMORY_KNOWLEDGE } from './knowledge';
 import { editableSettingsSnapshot } from './settingsPatch';
 import type { ChatMode, InitResult } from './types';
-import { collectMacros, expandMacrosForPrompt, formatWorldbooksForPrompt, isDynamicMacro, readFullWorldbooks, worldbookEntryKey } from './worldbook';
+import { collectMacros, expandMacrosForPrompt, formatWorldbooksForPrompt, isDynamicMacro, readFullWorldbooks, worldbookEntryAllowed } from './worldbook';
 
 /* ============ 内置提示词(可被设置里的覆盖文本替换) ============ */
 
@@ -265,7 +265,15 @@ export async function buildFreeChatSystem(worldbookFilter?: string[]): Promise<s
       indices,
       user,
       char,
-      allow ? e => allow.has(worldbookEntryKey(String(e.world ?? ''), String(e.comment ?? (e as { name?: unknown }).name ?? ''))) : undefined,
+      allow
+        ? e =>
+            worldbookEntryAllowed(
+              allow,
+              String(e.world ?? ''),
+              String(e.comment ?? (e as { name?: unknown }).name ?? ''),
+              typeof e.uid === 'number' || typeof e.uid === 'string' ? e.uid : undefined,
+            )
+        : undefined,
     );
     if (wi.trim()) blocks.push(`【世界书】\n${clip(wi, 12000)}`);
   } catch {
@@ -295,7 +303,7 @@ async function currentMvuRulesText(worldbookFilter?: string[]): Promise<string> 
   const manual = currentCharMvuRule().trim();
   const allow = worldbookFilter ? new Set(worldbookFilter) : null;
   const auto = await collectMvuRulesText(
-    allow ? (world, name) => allow.has(worldbookEntryKey(world, name)) : undefined,
+    allow ? (world, name, uid) => worldbookEntryAllowed(allow, world, name, uid) : undefined,
   ).catch(() => '');
   return expandMvuMacros(manual || auto).trim();
 }
@@ -343,7 +351,7 @@ export async function buildInitSystem(worldbookFilter?: string[]): Promise<InitC
   if (dump.error) return { ok: false, error: dump.error };
   if (worldbookFilter) {
     const allow = new Set(worldbookFilter);
-    const entries = dump.entries.filter(e => allow.has(worldbookEntryKey(e.world, e.name)));
+    const entries = dump.entries.filter(e => worldbookEntryAllowed(allow, e.world, e.name, e.uid));
     if (!entries.length) return { ok: false, error: '当前会话没有勾选世界书条目,请先在「世界书条目」里勾选要处理的条目' };
     dump.entries = entries;
   }

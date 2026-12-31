@@ -17,7 +17,7 @@ import { toast } from '@/st/toast';
 import { buildCorrectionSystem, buildFreeChatSystem, buildInitSystem, parseCorrectionResponse, parseInitOutput } from './prompts';
 import { applySettingChanges, extractSettingsPatch, stripSettingsPatchForStreaming } from './settingsPatch';
 import type { ChatItem, ChatMode, InitVars, WorldbookEdit } from './types';
-import { applyWorldbookEdits, readFullWorldbooks, restoreWorldbookBackup, worldbookEntryKey } from './worldbook';
+import { applyWorldbookEdits, readFullWorldbooks, restoreWorldbookBackup, stripBaibaiTitlePrefix, worldbookEntryKey } from './worldbook';
 import { extractWorldbookPick, stripWorldbookPickForStreaming } from './worldbookPick';
 
 const NS = 'baibai-book-chat';
@@ -626,9 +626,25 @@ async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
             placeholder.worldbookPick = { keep: 'all', reason: pick.reason };
           } else {
             const dump = await readFullWorldbooks();
-            const validSet = new Set(dump.entries.map(e => worldbookEntryKey(e.world, e.name)));
-            const valid = pick.keep.filter(k => validSet.has(k));
-            if (valid.length) placeholder.worldbookPick = { keep: valid, reason: pick.reason };
+            // AI 给的是「世界书::条目名」;转成稳定键(uid),并兼容带/不带【柏宝书】前缀的名字
+            const alias = new Map<string, { key: string; label: string }>();
+            for (const e of dump.entries) {
+              const key = worldbookEntryKey(e.world, e.name, e.uid);
+              const base = stripBaibaiTitlePrefix(e.name);
+              const info = { key, label: `${e.world} › ${e.name}` };
+              for (const k of [key, `${e.world}::${e.name}`, `${e.world}::${base}`, `${e.world}::【柏宝书】${base}`]) {
+                if (k && !alias.has(k)) alias.set(k, info);
+              }
+            }
+            const keys: string[] = [];
+            const labels: Record<string, string> = {};
+            for (const k of pick.keep) {
+              const hit = alias.get(k);
+              if (!hit) continue;
+              if (!keys.includes(hit.key)) keys.push(hit.key);
+              labels[hit.key] = hit.label;
+            }
+            if (keys.length) placeholder.worldbookPick = { keep: keys, labels, reason: pick.reason };
           }
         } catch {
           /* 校验失败不影响回复 */
