@@ -98,6 +98,8 @@ function normalizeItem(i: ChatItem): ChatItem {
       overlaps: Array.isArray(init.overlaps) ? init.overlaps : [],
       worldbookEdits: Array.isArray(init.worldbookEdits) ? init.worldbookEdits : [],
       note: typeof init.note === 'string' ? init.note : '',
+      progress: typeof init.progress === 'string' ? init.progress : '',
+      next: typeof init.next === 'string' ? init.next : '',
     };
   }
   if (i.proposal && typeof i.proposal.explanation !== 'string') i.proposal.explanation = '';
@@ -572,13 +574,17 @@ function initHistorySummary(item: ChatItem, round?: number, totalRounds?: number
   const lines: string[] = [header];
   const feedback = executionFeedbackOf(item);
   if (feedback.length) lines.push(...feedback.map(x => `【${x}】`));
+  // 分批输出时,本轮只做了一小批:没做的项直接省略,不写「未生成」,避免模型误以为漏了而重复生成
+  const isBatch = !!(init.progress || init.next);
+  if (init.progress?.trim()) lines.push(`进度: ${init.progress.trim()}`);
+  if (init.next?.trim()) lines.push(`下一步: ${init.next.trim()}`);
 
   if (init.rule.trim()) {
     if (carriedKeys.has('rule')) lines.push('变量规则: 已生成(完整内容已附在【用户附加的完整资料】中)');
     else if (item.initApplied?.rule) {
       lines.push(`变量规则: 已写入 MVU 变量规则(共 ${init.rule.length} 字;完整内容可在「上下文」里勾选附加)`);
     } else lines.push(`变量规则(未写入设置):`, clipText(init.rule, isLatest ? 3000 : 400));
-  } else {
+  } else if (!isBatch) {
     lines.push('变量规则: 未生成');
   }
 
@@ -597,7 +603,7 @@ function initHistorySummary(item: ChatItem, round?: number, totalRounds?: number
     } else {
       lines.push(`自定义变量: 已生成(结构 ${Object.keys(v.json ?? {}).length} 项)`);
     }
-  } else {
+  } else if (!isBatch) {
     lines.push('自定义变量: 未生成');
   }
 
@@ -611,7 +617,7 @@ function initHistorySummary(item: ChatItem, round?: number, totalRounds?: number
       const paths = init.fields.map(f => f.path).filter(Boolean);
       lines.push(`字段表: ${init.fields.length} 项(${paths.slice(0, 30).join('、')}${paths.length > 30 ? '…' : ''})`);
     }
-  } else {
+  } else if (!isBatch) {
     lines.push('字段表: 0 项');
   }
 

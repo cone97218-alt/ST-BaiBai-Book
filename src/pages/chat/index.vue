@@ -936,6 +936,16 @@ watch(
 
             <!-- 初始化:拆分结果 -->
             <div v-else-if="item.init" class="bbs-chat-init">
+              <div v-if="item.init.progress || item.init.next" class="bbs-chat-init-progress">
+                <div v-if="item.init.progress" class="bbs-chat-init-progress-row">
+                  <span class="bbs-chat-init-progress-label">进度</span>
+                  <span>{{ item.init.progress }}</span>
+                </div>
+                <div v-if="item.init.next" class="bbs-chat-init-progress-row">
+                  <span class="bbs-chat-init-progress-label">下一步</span>
+                  <span>{{ item.init.next }}</span>
+                </div>
+              </div>
               <div v-if="item.init.rule" class="bbs-chat-init-block">
                 <div class="bbs-chat-init-head">
                   <div class="bbs-chat-init-title">生成格式与规则</div>
@@ -2009,6 +2019,30 @@ watch(
 .bbs-chat-init-block {
   display: flex;
   flex-direction: column;
+}
+.bbs-chat-init-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 10px;
+  border-left: 3px solid var(--bbs-accent);
+  border-radius: var(--bbs-radius-sm);
+  background: var(--bbs-surface-2);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--bbs-ink);
+  word-break: break-word;
+}
+.bbs-chat-init-progress-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.bbs-chat-init-progress-label {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--bbs-accent);
 }
 .bbs-chat-fields,
 .bbs-chat-overlaps {

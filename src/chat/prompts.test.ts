@@ -67,6 +67,29 @@ describe('parseInitOutput', () => {
   it('不是 JSON 时返回 null', () => {
     expect(parseInitOutput('抱歉,我无法完成')).toBeNull();
   });
+
+  it('解析分批输出的进度与下一步,只含本批内容也能解析', () => {
+    const raw = JSON.stringify({
+      进度: '第 2 批 · 世界书改写 1/3',
+      下一步: '第 3 批:世界书改写 2/3(书A › 条目D)',
+      世界书改写: [{ 世界书: '书A', 条目: '变量规则', 操作: '禁用', 新内容: '', 说明: '已搬到柏宝书' }],
+      说明: '本批处理 1 条纯规则条目。',
+    });
+    const r = parseInitOutput(raw);
+    expect(r).not.toBeNull();
+    expect(r!.progress).toBe('第 2 批 · 世界书改写 1/3');
+    expect(r!.next).toBe('第 3 批:世界书改写 2/3(书A › 条目D)');
+    expect(r!.rule).toBe('');
+    expect(r!.fields).toEqual([]);
+    expect(r!.worldbookEdits).toHaveLength(1);
+  });
+
+  it('只有进度/下一步的 JSON 也能解析(空批次提示)', () => {
+    const r = parseInitOutput(JSON.stringify({ 进度: '第 4 批 · 收尾', 下一步: '已全部完成', 说明: '没有更多要改的了。' }));
+    expect(r).not.toBeNull();
+    expect(r!.progress).toBe('第 4 批 · 收尾');
+    expect(r!.next).toBe('已全部完成');
+  });
 });
 
 
@@ -155,6 +178,21 @@ describe('对话补充提示词槽位', () => {
     } finally {
       apiSettings.chatExtraPrompt = prev;
     }
+  });
+});
+
+describe('初始化提示词:默认分批小步输出', () => {
+  it('先盘点再分批,每轮只输出本批内容并带进度/下一步', () => {
+    const p = systemPromptFor('init');
+    expect(p).toContain('【工作节奏:小步慢走,默认分批】');
+    expect(p).toContain('不要一口气输出全部结果');
+    expect(p).toContain('每轮只做一小批');
+    expect(p).toContain('只做盘点');
+    expect(p).toContain('只填本轮涉及的键');
+    expect(p).toContain('"进度"');
+    expect(p).toContain('"下一步"');
+    expect(p).toContain('每批最多 10 个字段');
+    expect(p).toContain('每批 2~4 条,最多不超过 5 条');
   });
 });
 

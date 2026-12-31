@@ -265,6 +265,32 @@ describe('historyContentFor(多轮对话历史)', () => {
     expect(text).toContain('未写回 1 条');
   });
 
+  it('分批结果只写本批内容:带进度/下一步,没做的项不写「未生成」', () => {
+    const batch = {
+      id: 'a9',
+      role: 'assistant',
+      content: '本批处理 1 条。',
+      at: 1,
+      init: {
+        rule: '',
+        vars: null,
+        fields: [],
+        overlaps: [],
+        worldbookEdits: [{ world: '书A', entry: '条目1', action: 'disable', content: '', reason: '已搬走' }],
+        progress: '第 2 批 · 世界书改写 1/3',
+        next: '第 3 批:世界书改写 2/3(书A › 条目2)',
+        note: '本批处理 1 条纯规则条目。',
+      },
+    } as unknown as ChatItem;
+    const text = historyContentFor(batch, { round: 2, totalRounds: 2 });
+    expect(text).toContain('进度: 第 2 批 · 世界书改写 1/3');
+    expect(text).toContain('下一步: 第 3 批:世界书改写 2/3(书A › 条目2)');
+    expect(text).not.toContain('变量规则: 未生成');
+    expect(text).not.toContain('字段表: 0 项');
+    expect(text).not.toContain('自定义变量: 未生成');
+    expect(text).toContain('世界书改写(共 1 条');
+  });
+
   it('勾选的完整块放进【用户附加的完整资料】,摘要只留指针', async () => {
     const ruleOnly = initItem({ carryKeys: ['rule'] });
     const t1 = historyContentFor(ruleOnly);

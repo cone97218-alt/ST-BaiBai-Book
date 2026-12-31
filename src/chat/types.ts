@@ -55,6 +55,10 @@ export interface InitResult {
   overlaps: string[];
   /** 世界书改写清单:把规则和重复内容从世界书里搬走/删掉 */
   worldbookEdits: WorldbookEdit[];
+  /** 本批进度(分批输出时模型给出,例如「第 2 批 · 世界书改写 1/4」) */
+  progress?: string;
+  /** 下一步要做什么(分批输出时模型给出;全部完成时为「已全部完成」) */
+  next?: string;
   /** 说明 */
   note: string;
 }
