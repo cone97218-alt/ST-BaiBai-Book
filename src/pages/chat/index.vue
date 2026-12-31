@@ -205,6 +205,16 @@ async function onSend(): Promise<void> {
   void nextTick(autosize);
   await sendMessage(t);
 }
+/** 手机/触屏:回车换行,用发送按钮发送;桌面:回车发送,Shift+回车换行;输入法组合中不触发发送 */
+function onInputKeydown(e: KeyboardEvent): void {
+  if (e.key !== 'Enter') return;
+  if (e.isComposing || e.keyCode === 229) return;
+  const touch = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 640);
+  if (touch) return; // 交给浏览器默认:插入换行
+  if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+  e.preventDefault();
+  void onSend();
+}
 function startInit(): void {
   void sendMessage('请分析当前世界书,按约定输出结果。');
 }
