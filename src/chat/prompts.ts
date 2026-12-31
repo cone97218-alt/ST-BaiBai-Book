@@ -11,7 +11,7 @@ import { memory } from '@/memory/store';
 import { cleanBody } from '@/memory/timeTag';
 import type { STMessage } from '@/st/context';
 import { getContext } from '@/st/context';
-import { MEMORY_KNOWLEDGE } from './knowledge';
+import { buildMemoryKnowledge } from './knowledge';
 import { editableSettingsSnapshot } from './settingsPatch';
 import type { ChatMode, InitResult } from './types';
 import { collectMacros, expandMacrosForPrompt, formatWorldbooksForPrompt, isDynamicMacro, readFullWorldbooks, worldbookEntryAllowed } from './worldbook';
@@ -183,7 +183,7 @@ const WORLDBOOK_PICK_PROMPT = `【世界书范围】
 export function systemPromptFor(mode: ChatMode): string {
   const custom = (apiSettings.chatPrompts?.[mode] ?? '').trim();
   const base = custom || DEFAULT_CHAT_PROMPTS[mode];
-  const parts = [base, MEMORY_KNOWLEDGE];
+  const parts = [base, buildMemoryKnowledge(isCardEngineAvailable() ? 'card' : 'standard')];
   if (apiSettings.chatSpoilerGuard) parts.push(SPOILER_GUARD_PROMPT);
   if (apiSettings.chatAllowSettingsEdit) parts.push(settingsEditPrompt());
   if (apiSettings.chatAutoPickWorldbook) parts.push(WORLDBOOK_PICK_PROMPT);

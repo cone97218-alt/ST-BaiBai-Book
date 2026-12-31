@@ -810,3 +810,12 @@
 - 代码本就强绑定:`cardEngineActive() = currentCardEngineAdapter() && cardEngineFlagActive()`,登记表目前只有「某一日」(角色名或头像含「某一日」),其他卡即使置位 `__RW_MVU_ENGINE_ACTIVE__` 也走标准 MVU。
 - 基础知识(MVU 变量)措辞改为:角色卡自带引擎仅对已适配的特定角色卡启用(目前只有「某一日」且检测到卡脚本标志),不是通用模式;其他卡一律走标准 MVU。
 - 版本 1.5.13;全量 21 文件 310 用例通过;`vite build` 成功并同步 `dist`。
+
+---
+
+## 63. MVU 基础知识按引擎二选一注入（2026-12-31）
+
+- `chat/knowledge.ts` 拆成 `KNOWLEDGE_HEAD + MVU_KNOWLEDGE_STANDARD/CARD + KNOWLEDGE_TAIL`,新增 `buildMemoryKnowledge(engine)`:标准 MVU 与角色卡自带引擎只注入各自第 10 节,互不混入;`MEMORY_KNOWLEDGE` 保留为标准版。
+- `systemPromptFor` 按 `isCardEngineAvailable()`(已适配角色卡 + 引擎标志)选择注入 `card` 或 `standard` 版。
+- 卡引擎版只讲正文 `<UpdateVariable>` 块由卡脚本结算、命令本体进 mvu_update 等;不含标准 MVU 的 stat_data 写入/不改正文说明。标准版不含卡引擎内容。
+- 测试:prompts.test.ts 新增两版互不混入用例;全量 21 文件 311 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;CHAT_PROMPTS.md 重生成;版本 1.5.14。

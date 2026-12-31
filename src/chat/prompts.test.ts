@@ -180,3 +180,17 @@ describe('MVU 基础知识', () => {
     expect(p).toContain('_.add');
   });
 });
+
+describe('基础知识按变量引擎注入', () => {
+  it('标准 MVU 版与角色卡自带引擎版互不混入', async () => {
+    const { buildMemoryKnowledge } = await import('./knowledge');
+    const std = buildMemoryKnowledge('standard');
+    const card = buildMemoryKnowledge('card');
+    expect(std).toContain('写进每楼的消息变量 stat_data');
+    expect(std).not.toContain('角色卡自带变量引擎');
+    expect(card).toContain('角色卡自带变量引擎');
+    expect(card).toContain('UpdateVariable 块');
+    expect(card).not.toContain('写进每楼的消息变量 stat_data');
+    expect(card).not.toContain('不修改正文');
+  });
+});
