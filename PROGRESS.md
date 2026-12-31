@@ -1039,5 +1039,5 @@
   - 新增 `writeMessageBody(floor, text)`：优先 `TavernHelper.setChatMessages({refresh:'none'})`；酒馆助手缺失或写失败时改为直接 `setMessageText`（同步 `mes` 与 `swipes[swipe_id]`）+ `ctx.saveChat()` 兜底，不再因缺接口整段跳过。`recomputeCardEngine` / `writeCardEditable` / `applyMvuUpdateForFloor` / `restoreMvuCommandForFloor` 全部改走它。
   - `refreshMessages` 在酒馆助手不可用时退回 `ctx.updateMessageBlock` 逐楼刷新。
   - `MvuWriteInfo` 新增 `reason?`：标准 MVU 缺失 / `parseMessage` 缺失等跳过原因会记进「上次写回」，变量页显示「未写回原因:…」；无记录时显示当前检测到的引擎（标准 MVU / 角色卡自带变量引擎（某一日）/ 未检测到）。
-- **测试**：`mvuSync.test.ts` 新增 2 例（某一日无标志但无 `window.Mvu` 仍走卡引擎写回；无酒馆助手时直接改聊天并保存、同步 swipe、仍 emit `message_updated`）。全量 21 文件 328 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.33；未 commit/push。
+- **测试**：`mvuSync.test.ts` 新增 2 例（某一日无标志但无 `window.Mvu` 仍走卡引擎写回；无酒馆助手时直接改聊天并保存、同步 swipe、仍 emit `message_updated`）。全量 21 文件 328 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.33；已 commit 并 push 到 `main`（0f718f8）。
 - **待用户实测**：在「某一日」卡复测立即摘要后正文是否出现 `<UpdateVariable>` 块、状态栏是否更新；若变量页「上次写回」出现「未写回原因」，把该提示与控制台 `[柏宝书]` 日志发回继续定位。
