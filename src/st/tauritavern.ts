@@ -48,12 +48,26 @@ export async function hasTtChatStore(): Promise<boolean> {
   return !!(h?.store && typeof h.store.getJson === 'function' && typeof h.store.setJson === 'function');
 }
 
-/** 读当前聊天的扩展 JSON;没有/失败返回 null */
+/**
+ * 读当前聊天的扩展 JSON;没有/失败返回 null。
+ * 注意:TauriTavern 的 getJson 对不存在的键会报 "not found" 错误(会弹错误提示),
+ * 所以先 listKeys 确认键存在,不存在直接返回 null,不调用 getJson。
+ */
 export async function ttStoreGet(namespace: string, key: string): Promise<unknown> {
   try {
     const h = await getTtHandle();
-    if (!h?.store || typeof h.store.getJson !== 'function') return null;
-    return await h.store.getJson({ namespace, key });
+    const store = h?.store;
+    if (!store || typeof store.getJson !== 'function') return null;
+    if (typeof store.listKeys === 'function') {
+      try {
+        const keys = await store.listKeys({ namespace });
+        if (!Array.isArray(keys) || !keys.includes(key)) return null;
+      } catch {
+        // 命名空间不存在或列表失败:当作没有数据
+        return null;
+      }
+    }
+    return await store.getJson({ namespace, key });
   } catch {
     return null;
   }

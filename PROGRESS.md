@@ -586,3 +586,20 @@
 - `promptModules.ts` 的 `buildMvuRulesSection` 输出通道说明升级为三条,并加优先级声明:若规则正文仍出现与输出通道冲突的旧说法(要求输出标签、只输出变量块、不要输出 JSON),以输出通道说明为准;命令语法/字段/增量/时机/限制仍然有效。
 - 纠正模式提示词同步加同样的优先级声明。
 - `CHAT_PROMPTS.md` 重生成;全量 19 文件 284 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`。
+
+---
+
+## 41. 修复 TauriTavern 首次读取报 not found（2026-12-31）
+
+- 现象：手机端 TT 酒馆刚进入时提示「failed to get chat store Json」「not found」。
+- 原因：TauriTavern 的 `store.getJson` 在键不存在时会报错而不是返回 null；新聊天还没有对话记录时，`loadChatState` 一进对话页就调用 `getJson('baibai-book-chat','threads')`，触发宿主报错提示（插件侧虽然 catch 了，但宿主已经把错误提示弹出来）。
+- 修复：`st/tauritavern.ts` 的 `ttStoreGet` 先 `listKeys` 检查键是否存在，不存在直接返回 null，不再调用 `getJson`；`listKeys` 失败或命名空间不存在也当作无数据。`setJson`/`deleteJson` 不受影响。
+- 测试：新增「键不存在时不调用 getJson」用例；全量 19 文件 286 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`。未 commit/push。
+
+---
+
+## 42. 修复手机端注入提示词条目标题被挤成竖排（2026-12-31）
+
+- 问题：设置 → 自定义提示词 → 主对话注入提示词，条目行里「注入后置说明」等标题在手机端被后面的灰色预览文本挤压，变成一字一行的竖排。
+- 修复（`src/pages/settings/index.vue` 样式）：`.bbs-inject-block .bbs-prompt-name` 设为 `flex:0 0 auto; white-space:nowrap`，标题不参与收缩；`.bbs-inject-sample` 改为 `flex:1 1 0; min-width:0`，由预览文本让位并省略；注入行间距收紧为 8px；状态药丸加 `white-space:nowrap`。
+- 已构建并同步 `dist`；未 commit/push。

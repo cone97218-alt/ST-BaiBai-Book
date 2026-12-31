@@ -35,6 +35,15 @@ describe('TauriTavern 聊天存储封装', () => {
     expect(await ttStoreGet('baibai-book-chat', 'threads')).toBeNull();
   });
 
+  it('键不存在时不调用 getJson(避免 not found 报错)', async () => {
+    const store: Record<string, unknown> = {};
+    setupTt(store);
+    const fake = (globalThis as unknown as { window: { __TAURITAVERN__: { api: { chat: { current: { handle: () => { store: { getJson: ReturnType<typeof vi.fn> } } } } } } } }).window
+      .__TAURITAVERN__.api.chat.current.handle().store;
+    expect(await ttStoreGet('baibai-book-chat', 'threads')).toBeNull();
+    expect(fake.getJson).not.toHaveBeenCalled();
+  });
+
   it('没有 TauriTavern 接口时返回失败/空,不抛错', async () => {
     (globalThis as unknown as { window: Record<string, unknown> }).window = {};
     expect(await ttStoreSet('x', 'y', 1)).toBe(false);

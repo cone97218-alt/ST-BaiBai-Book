@@ -3578,13 +3578,21 @@ function exportPublicApiDocument() {
   opacity: 0.75;
 }
 .bbs-inject-sample {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 0.84em;
   opacity: 0.6;
+}
+/* 注入条目:标题固定不收缩(窄屏不被挤成竖排),预览文本负责让位省略 */
+.bbs-inject-block .bbs-prompt-open {
+  gap: 8px;
+}
+.bbs-inject-block .bbs-prompt-name {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .bbs-inj-group-head {
   margin: 14px 0 4px;
@@ -3691,6 +3699,7 @@ function exportPublicApiDocument() {
 /* 状态药丸:默认 muted,已自定义转金强调 */
 .bbs-prompt-state {
   flex: 0 0 auto;
+  white-space: nowrap;
   font-size: 11px;
   font-weight: 600;
   padding: 2px 9px;
