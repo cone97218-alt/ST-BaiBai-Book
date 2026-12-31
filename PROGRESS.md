@@ -988,3 +988,10 @@
 - 原因:输入框绑定了 `@keydown.enter.exact.prevent="onSend"`,手机软键盘回车也被当成发送键。
 - 修复:`onInputKeydown` 统一处理 Enter:触屏/窄屏(pointer:coarse 或宽度≤640)回车走默认插入换行,用「发送」按钮发送;桌面回车发送、Shift+Enter 换行;输入法组合态(isComposing/keyCode 229)不触发发送。
 - 版本 1.5.28;全量 21 文件 319 用例通过;`vite build` 成功并同步 `dist`。
+
+---
+
+## 78. 输出完成后自动滚到该条消息顶部（2026-12-31）
+
+- 监听 `chatState.streamingId` 从有到无(生成结束/停止/报错),`nextTick` + `requestAnimationFrame` 后调用 `scrollToMessage(lastAssistant.id,'top')`,把刚完成的消息顶部滚到列表顶部,方便从头阅读;流式过程中仍跟随到底部。
+- 版本 1.5.29;全量 21 文件 319 用例通过;`vite build` 成功并同步 `dist`。

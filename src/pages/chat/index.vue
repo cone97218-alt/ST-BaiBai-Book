@@ -190,6 +190,17 @@ watch(
   () => chatState.mode,
   () => scrollToBottom(true),
 );
+// 输出完成后:自动滚到刚完成的那条消息顶部,方便从头阅读
+watch(
+  () => chatState.streamingId,
+  async (now, before) => {
+    if (!before || now) return;
+    await nextTick();
+    const last = [...items.value].reverse().find(i => i.role === 'assistant');
+    if (!last) return;
+    requestAnimationFrame(() => scrollToMessage(last.id, 'top'));
+  },
+);
 
 /* ============ 输入 ============ */
 function autosize(): void {
