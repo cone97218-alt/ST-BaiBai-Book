@@ -603,3 +603,23 @@
 - 问题：设置 → 自定义提示词 → 主对话注入提示词，条目行里「注入后置说明」等标题在手机端被后面的灰色预览文本挤压，变成一字一行的竖排。
 - 修复（`src/pages/settings/index.vue` 样式）：`.bbs-inject-block .bbs-prompt-name` 设为 `flex:0 0 auto; white-space:nowrap`，标题不参与收缩；`.bbs-inject-sample` 改为 `flex:1 1 0; min-width:0`，由预览文本让位并省略；注入行间距收紧为 8px；状态药丸加 `white-space:nowrap`。
 - 已构建并同步 `dist`；未 commit/push。
+
+---
+
+## 43. 手机端对话顶栏:会话下拉加宽（2026-12-31）
+
+- 问题:对话页顶栏一行塞了模式页签、token、会话下拉、三个工具按钮,手机端会话下拉被压到最小宽度。
+- 修复(`src/pages/chat/index.vue`):
+  - 窄屏(≤640px)把 token 从顶栏移到输入框上方的小字(新 `.bbs-chat-foot-meta/.bbs-chat-foot-tokens`),顶栏宽度留给会话下拉;桌面端仍在顶栏显示。
+  - 模式页签窄屏收紧(padding 3px 6px、字号 11.5px、间距 2px),工具按钮 24px。
+  - 会话下拉改为 `flex:1 1 0; min-width:72px; max-width:none`,吃掉剩余宽度,不再被压窄。
+  - 输入区包一层 `.bbs-chat-foot-row`,保持输入框+发送按钮一行;顶栏仍是一行不换行。
+- 全量 19 文件 286 用例通过;`vite build` 成功并同步 `dist`;未 commit/push。
+
+---
+
+## 44. 纠正变量 token 显示 0 的原因与修复（2026-12-31）
+
+- 原因:不是设计值。`estimateRequestTokens` 构建上下文失败时静默返回 `{system:0, history:0}`,界面显示「总 0 tokens」。纠正变量模式下最新 AI 楼还没有摘要(或当前聊天没有 AI 回复)、初始化模式没有绑定世界书时,`buildSystemFor` 会抛错,就会得到 0。
+- 修复:`estimateRequestTokens` 返回 `error?`;估算失败时界面显示 `— tokens`,悬停提示「暂时无法估算:<原因>」(如「最新楼还没有摘要,请先摘要后再纠正变量」),不再显示误导性的 0。
+- 全量 19 文件 286 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;未 commit/push。

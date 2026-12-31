@@ -499,7 +499,7 @@ async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
 /** 估算一次完整请求的 token(系统提示词与上下文 + 对话历史);按字节/3.35 估算,非精确 tokenizer */
 export async function estimateRequestTokens(
   mode: ChatMode,
-): Promise<{ total: number; system: number; history: number }> {
+): Promise<{ total: number; system: number; history: number; error?: string }> {
   const session = activeSession(mode);
   const items = session?.items ?? [];
   const historyText = items
@@ -507,16 +507,18 @@ export async function estimateRequestTokens(
     .map(i => `${i.role === 'user' ? '用户' : '助手'}: ${i.content}`)
     .join('\n');
   let systemText = '';
+  let error: string | undefined;
   try {
     const built = await buildSystemFor(mode);
     systemText = built.system;
-  } catch {
-    /* 上下文构建失败时只估算对话历史 */
+  } catch (e) {
+    // 上下文构建失败(例如纠正变量时最新楼还没有摘要):记下原因,界面显示「—」而不是误导性的 0
+    error = e instanceof Error ? e.message : String(e);
   }
   const est = (t: string) => Math.ceil(new TextEncoder().encode(t).length / 3.35);
   const system = est(systemText);
   const history = est(historyText);
-  return { total: system + history, system, history };
+  return { total: system + history, system, history, error };
 }
 
 export async function sendMessage(text: string): Promise<void> {

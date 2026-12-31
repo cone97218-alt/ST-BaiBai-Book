@@ -80,7 +80,7 @@ const sessionOptions = computed(() => {
   const list = sessions.value.map(s => ({ value: s.id, label: s.title || '新对话' }));
   return list.length ? list : [{ value: '', label: '新对话' }];
 });
-const contextTokens = ref<{ total: number; system: number; history: number } | null>(null);
+const contextTokens = ref<{ total: number; system: number; history: number; error?: string } | null>(null);
 let tokenTimer: ReturnType<typeof setTimeout> | null = null;
 let tokenSeq = 0;
 function formatTokenCount(n: number): string {
@@ -89,11 +89,13 @@ function formatTokenCount(n: number): string {
 const tokenLabel = computed(() => {
   const t = contextTokens.value;
   if (!t) return '… tokens';
+  if (t.error) return '— tokens';
   return `总 ${formatTokenCount(t.total)} tokens`;
 });
 const tokenTitle = computed(() => {
   const t = contextTokens.value;
   if (!t) return '正在估算发送给 AI 的全部内容';
+  if (t.error) return `暂时无法估算:${t.error}`;
   return `整个请求的估算 token(按字符估算):系统提示词与上下文约 ${t.system},对话历史约 ${t.history};包含系统提示词、基础知识、当前设置、角色卡、世界书、当前状态、历史摘要与对话记录`;
 });
 function scheduleTokenEstimate(): void {
@@ -923,17 +925,22 @@ watch(
     </div>
 
     <footer class="bbs-chat-foot">
-      <textarea
-        ref="inputEl"
-        v-model="draft"
-        class="bbs-chat-input"
-        :placeholder="currentMode.placeholder"
-        rows="1"
-        @input="autosize"
-        @keydown.enter.exact.prevent="onSend"
-      ></textarea>
-      <button v-if="chatState.sending" type="button" class="bbs-chat-send is-stop" title="停止生成" @click="stopChat">停止</button>
-      <button v-else type="button" class="bbs-chat-send" :disabled="!draft.trim()" title="发送" @click="onSend">发送</button>
+      <div class="bbs-chat-foot-meta">
+        <span class="bbs-chat-foot-tokens" :title="tokenTitle">{{ tokenLabel }}</span>
+      </div>
+      <div class="bbs-chat-foot-row">
+        <textarea
+          ref="inputEl"
+          v-model="draft"
+          class="bbs-chat-input"
+          :placeholder="currentMode.placeholder"
+          rows="1"
+          @input="autosize"
+          @keydown.enter.exact.prevent="onSend"
+        ></textarea>
+        <button v-if="chatState.sending" type="button" class="bbs-chat-send is-stop" title="停止生成" @click="stopChat">停止</button>
+        <button v-else type="button" class="bbs-chat-send" :disabled="!draft.trim()" title="发送" @click="onSend">发送</button>
+      </div>
     </footer>
 
     <ModalMask :open="settingsOpen" @close="settingsOpen = false">
@@ -1485,11 +1492,29 @@ watch(
 .bbs-chat-foot {
   flex: 0 0 auto;
   display: flex;
-  align-items: flex-end;
-  gap: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
   padding: 8px 10px;
   border-top: 1px solid var(--bbs-line);
   background: var(--bbs-surface);
+}
+.bbs-chat-foot-meta {
+  display: none;
+  justify-content: flex-end;
+  min-width: 0;
+}
+.bbs-chat-foot-tokens {
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--bbs-ink-muted);
+  white-space: nowrap;
+}
+.bbs-chat-foot-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
 }
 .bbs-chat-input {
   flex: 1 1 auto;
@@ -1896,29 +1921,44 @@ watch(
     padding: 10px 8px 8px;
   }
   .bbs-chat-head {
-    padding: 5px 8px;
-    gap: 6px;
+    padding: 5px 6px;
+    gap: 4px;
+  }
+  .bbs-chat-modes {
+    gap: 2px;
   }
   .bbs-chat-mode {
-    padding: 4px 8px;
-    font-size: 12px;
+    padding: 3px 6px;
+    font-size: 11.5px;
+  }
+  /* 窄屏把 token 移到输入框上方,顶栏空间留给会话下拉 */
+  .bbs-chat-head .bbs-chat-tokens {
+    display: none;
+  }
+  .bbs-chat-foot-meta {
+    display: flex;
+  }
+  .bbs-chat-head-right {
+    gap: 2px;
+    flex: 1 1 0;
   }
   .bbs-chat-session-select {
-    flex: 1 1 72px;
-    min-width: 56px;
-    max-width: 140px;
+    flex: 1 1 0;
+    min-width: 72px;
+    max-width: none;
   }
   .bbs-chat-head-right .bbs-chat-tool {
-    width: 26px;
-    height: 26px;
-    font-size: 14px;
+    width: 24px;
+    height: 24px;
+    font-size: 13px;
   }
   .bbs-chat-jump {
     right: 8px;
     bottom: 58px;
   }
   .bbs-chat-foot {
-    padding: 6px 8px;
+    padding: 4px 8px 6px;
+    gap: 2px;
   }
 }
 </style>
