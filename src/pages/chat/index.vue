@@ -164,6 +164,19 @@ function scrollToTop(): void {
   el.scrollTo({ top: 0, behavior: 'smooth' });
   stick.value = false;
 }
+/** 滚到某条消息的顶部/底部(相对消息列表容器) */
+function scrollToMessage(itemId: string, edge: 'top' | 'bottom'): void {
+  const el = scrollEl.value;
+  if (!el) return;
+  const row = el.querySelector(`[data-msg-id="${itemId}"]`) as HTMLElement | null;
+  if (!row) return;
+  const rowTop = row.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+  const rowHeight = row.offsetHeight;
+  const target = edge === 'top' ? rowTop - 6 : rowTop + rowHeight - el.clientHeight + 6;
+  el.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
+  stick.value = edge === 'bottom';
+  updateJumpFlags();
+}
 watch(() => items.value.length, () => scrollToBottom(true));
 watch(
   () => (chatState.streamingId ? items.value.find(i => i.id === chatState.streamingId)?.content ?? '' : ''),
@@ -745,7 +758,7 @@ watch(
         </button>
       </div>
 
-      <div v-for="item in items" :key="item.id" class="bbs-chat-row" :class="item.role">
+      <div v-for="item in items" :key="item.id" class="bbs-chat-row" :class="item.role" :data-msg-id="item.id">
         <div
           class="bbs-chat-bubble"
           :class="{ 'is-error': item.error, 'is-stopped': item.stopped, 'is-editing': editingId === item.id }"
@@ -1155,6 +1168,12 @@ watch(
 
             <div class="bbs-chat-meta">
               <span class="bbs-chat-acts">
+                <button type="button" class="bbs-chat-act" title="回到本条顶部" @click="scrollToMessage(item.id, 'top')">
+                  <Icon name="chevron" class="is-up" />
+                </button>
+                <button type="button" class="bbs-chat-act" title="回到本条底部" @click="scrollToMessage(item.id, 'bottom')">
+                  <Icon name="chevron" />
+                </button>
                 <button type="button" class="bbs-chat-act" title="复制" @click="copyItem(item)">
                   <Icon name="copy" />
                 </button>
@@ -2124,7 +2143,8 @@ watch(
   color: var(--bbs-accent);
   border-color: var(--bbs-accent);
 }
-.bbs-chat-jump-btn .is-up {
+.bbs-chat-jump-btn .is-up,
+.bbs-chat-act .is-up {
   transform: rotate(180deg);
 }
 
