@@ -5,7 +5,7 @@
  */
 import { reactive } from 'vue';
 import { mainApiAvailable, requestCompletion, requestViaMainApi, type ChatMsg } from '@/api/client';
-import { apiSettings, currentCharKey, currentCharMvuRule, getChannelForTask, setCurrentCharMvuRule } from '@/api/settings';
+import { addWorldbookLog, apiSettings, currentCharKey, currentCharMvuRule, getChannelForTask, markWorldbookLogUndoneByBackup, setCurrentCharMvuRule } from '@/api/settings';
 import { prevAiFloor } from '@/memory/engine';
 import { refreshInjection } from '@/memory/inject';
 import { applyMvuUpdateForFloor, restoreMvuCommandForFloor } from '@/memory/mvuSync';
@@ -296,6 +296,7 @@ async function undoItemChanges(item: ChatItem): Promise<{ undone: number; errors
       const res = await restoreWorldbookBackup(batch.backupId, batch.entries);
       restored += res.restored;
       errors.push(...res.errors);
+      if (res.restored > 0) markWorldbookLogUndoneByBackup(batch.backupId);
     }
     if (restored > 0) {
       undone += restored;
@@ -1025,6 +1026,11 @@ export async function applyInitWorldbook(
     const nextApplied: Record<string, boolean> = { ...(found.item.worldbookApplied ?? {}) };
     for (const e of appliedEdits) nextApplied[wbEntryKey(e.world, e.entry)] = true;
     found.item.worldbookApplied = nextApplied;
+    if (res.backupId) {
+      addWorldbookLog(
+        appliedEdits.map(e => ({ world: e.world, entry: e.entry, action: e.action, backupId: res.backupId! })),
+      );
+    }
     const batch = {
       backupId: res.backupId ?? '',
       entries: appliedEdits.map(e => ({ world: e.world, entry: e.entry })),
@@ -1055,6 +1061,7 @@ export async function undoInitWorldbook(mode: ChatMode, id: string): Promise<boo
     const res = await restoreWorldbookBackup(batch.backupId, batch.entries);
     restored += res.restored;
     errors.push(...res.errors);
+    if (res.restored > 0) markWorldbookLogUndoneByBackup(batch.backupId);
   }
   if (restored === 0) {
     toast(errors[0] ?? '撤回世界书失败', 'error');

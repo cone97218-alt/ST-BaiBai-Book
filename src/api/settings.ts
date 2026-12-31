@@ -261,6 +261,21 @@ export type StApiChannelParams = Pick<
   'temperature' | 'maxTokens' | 'timeoutSec' | 'stream' | 'excludeParams' | 'reasoningEffort'
 >;
 
+export interface WorldbookLogEntry {
+  id: string;
+  /** 写回时间 */
+  at: number;
+  world: string;
+  /** 原始条目名 */
+  entry: string;
+  action: 'rewrite' | 'disable' | 'delete';
+  /** 对应的备份 id(撤回用) */
+  backupId: string;
+  /** 是否已撤回 */
+  undone?: boolean;
+  undoneAt?: number;
+}
+
 export interface ApiSettings {
   /** 插件总开关。关闭后停止一切自动注入/摘要/总结/隐藏;ST 菜单入口仍在,可重新打开界面再开启。 */
   enabled: boolean;
@@ -289,6 +304,8 @@ export interface ApiSettings {
   chatAllowSettingsEdit: boolean;
   /** 允许 AI 在回复末尾建议本会话的世界书条目范围(不额外请求,自动应用到当前会话) */
   chatAutoPickWorldbook: boolean;
+  /** 世界书修改记录(最近若干条,可单条撤回) */
+  worldbookLog: WorldbookLogEntry[];
   /** 自动摘要开关。开启即一并启用:自动隐藏、积压拦截;正文时间标签默认随它开启,可用 timeTagEnabled 单独关闭。 */
   autoSummaryEnabled: boolean;
   /** 是否向主对话注入「正文时间标签提示词」(让 AI 在正文前后标 <bbs_start>/<bbs_end>)。关掉后摘要改用无标签模式自行推断时间。 */
@@ -461,6 +478,7 @@ function defaults(): ApiSettings {
     chatSpoilerGuard: true,
     chatAllowSettingsEdit: false,
     chatAutoPickWorldbook: true,
+    worldbookLog: [],
     autoSummaryEnabled: true,
     timeTagEnabled: true,
     summaryOnlyMode: false,
@@ -719,6 +737,37 @@ function normalize(raw: unknown): ApiSettings {
       : 8192;
   // 副 API 渠道:逐个补全新加的字段(老数据没有 timeoutSec/stream/excludeParams),并校验类型
   merged.channels = (Array.isArray(merged.channels) ? merged.channels : []).map(normalizeChannel);
+  // 世界书修改记录:只保留结构完整的条目,最多 200 条
+  const rawLog = (raw as Partial<ApiSettings>).worldbookLog;
+  const wbLog: WorldbookLogEntry[] = [];
+  if (Array.isArray(rawLog)) {
+    for (const item of rawLog as unknown[]) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      if (
+        typeof r.id !== 'string' ||
+        typeof r.world !== 'string' ||
+        typeof r.entry !== 'string' ||
+        typeof r.backupId !== 'string'
+      ) {
+        continue;
+      }
+      const action: WorldbookLogEntry['action'] =
+        r.action === 'delete' ? 'delete' : r.action === 'disable' ? 'disable' : 'rewrite';
+      wbLog.push({
+        id: r.id,
+        at: typeof r.at === 'number' ? r.at : 0,
+        world: r.world,
+        entry: r.entry,
+        action,
+        backupId: r.backupId,
+        undone: r.undone === true,
+        undoneAt: typeof r.undoneAt === 'number' ? r.undoneAt : undefined,
+      });
+      if (wbLog.length >= 200) break;
+    }
+  }
+  merged.worldbookLog = wbLog;
   // 字数档位:仅两个合法值,旧数据缺失/非法回退详细(= 老用户行为不变)
   merged.verbosity = merged.verbosity === 'concise' ? 'concise' : 'detailed';
   // 叶子层保留条数:非负整数,缺失/非法回退默认 3(0=旧行为攒够即全压)
@@ -877,6 +926,7 @@ function applyInto(target: ApiSettings, src: ApiSettings): void {
   target.chatSpoilerGuard = src.chatSpoilerGuard;
   target.chatAllowSettingsEdit = src.chatAllowSettingsEdit;
   target.chatAutoPickWorldbook = src.chatAutoPickWorldbook;
+  target.worldbookLog = src.worldbookLog;
   target.autoSummaryEnabled = src.autoSummaryEnabled;
   target.timeTagEnabled = src.timeTagEnabled;
   target.summaryOnlyMode = src.summaryOnlyMode;
@@ -1378,6 +1428,45 @@ export function isCurrentChatExcluded(): boolean {
 /** 引擎是否在当前聊天生效:总开关开着且当前角色未被排除。各功能闸门统一走它。 */
 export function engineActiveHere(): boolean {
   return apiSettings.enabled && !isCurrentChatExcluded();
+}
+
+/* ============ 世界书修改记录 ============ */
+
+/** 追加世界书修改记录(最新的在前,最多保留 200 条) */
+export function addWorldbookLog(
+  entries: { world: string; entry: string; action: WorldbookLogEntry['action']; backupId: string }[],
+): void {
+  if (!entries.length) return;
+  const now = Date.now();
+  const added: WorldbookLogEntry[] = entries.map((e, i) => ({
+    id: `wb_${now}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+    at: now,
+    world: e.world,
+    entry: e.entry,
+    action: e.action,
+    backupId: e.backupId,
+  }));
+  apiSettings.worldbookLog = [...added, ...apiSettings.worldbookLog].slice(0, 200);
+}
+
+/** 把某次备份对应的记录全部标为已撤回 */
+export function markWorldbookLogUndoneByBackup(backupId: string): void {
+  if (!backupId) return;
+  const now = Date.now();
+  let changed = false;
+  for (const e of apiSettings.worldbookLog) {
+    if (e.backupId === backupId && !e.undone) {
+      e.undone = true;
+      e.undoneAt = now;
+      changed = true;
+    }
+  }
+  if (changed) apiSettings.worldbookLog = [...apiSettings.worldbookLog];
+}
+
+/** 清空修改记录(不撤回世界书) */
+export function clearWorldbookLog(): void {
+  apiSettings.worldbookLog = [];
 }
 
 /** 当前生效的渠道列表:ST-API 接管时为 ST-API 渠道,否则为本地渠道 */

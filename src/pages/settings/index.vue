@@ -5,7 +5,7 @@ import BbsSelect from '@/components/BbsSelect.vue';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import { fetchModels, testChannel } from '@/api/client';
-import { apiSettings, currentCharKey, currentCharMvuRule, getEffectiveChannels, getModuleRuleHere, getPromptModulesHere, isCustomVarsEnabledHere, isImmediateSummaryHere, isMvuTakeoverHere, MAIN_API_ASSIGNMENT, newChannel, refreshStApiState, resolveVectorModel, sanitizeTagName, setCurrentCharMvuRule, setCustomVarsEnabledHere, setModuleRuleHere, setPromptModuleHere, stApiState, type ApiChannel, type PromptModuleSettings, type Verbosity } from '@/api/settings';
+import { apiSettings, clearWorldbookLog, currentCharKey, currentCharMvuRule, getEffectiveChannels, getModuleRuleHere, getPromptModulesHere, isCustomVarsEnabledHere, isImmediateSummaryHere, isMvuTakeoverHere, MAIN_API_ASSIGNMENT, newChannel, refreshStApiState, resolveVectorModel, sanitizeTagName, setCurrentCharMvuRule, setCustomVarsEnabledHere, setModuleRuleHere, setPromptModuleHere, stApiState, type ApiChannel, type PromptModuleSettings, type Verbosity, type WorldbookLogEntry } from '@/api/settings';
 import { cardEngineLabel, collectMvuUpdateEntries, describeMvuBridge, detectMvuStorage, isCardEngineAvailable, isMvuBridgeAvailable } from '@/memory/mvuSync';
 import { memory } from '@/memory/store';
 import { getContext } from '@/st/context';
@@ -34,6 +34,7 @@ import { computeMigrationPlan, runHoraeMigration, type MigrationPlan } from '@/m
 import { ui, THEMES, ORB_SHAPES, type NavPosition } from '@/state/ui';
 import { uploadOrbImage } from '@/st/upload';
 import { toast } from '@/st/toast';
+import { undoWorldbookLogEntry } from '@/chat/worldbook';
 import { versionedAssetUrl } from '@/version';
 import { computed, nextTick, onMounted, ref } from 'vue';
 
@@ -277,6 +278,29 @@ function closeModelMenuSoon() {
     modelMenuOpen.value = false;
     modelQuery.value = '';
   }, 150);
+}
+
+/* —— 世界书修改记录 —— */
+const wbLogUndoing = ref('');
+function wbLogActionLabel(action: WorldbookLogEntry['action']): string {
+  return action === 'delete' ? '删除' : action === 'disable' ? '禁用' : '改写';
+}
+function fmtWbLogTime(at: number): string {
+  if (!at) return '';
+  const d = new Date(at);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+async function onUndoWorldbookLog(e: WorldbookLogEntry): Promise<void> {
+  if (wbLogUndoing.value) return;
+  wbLogUndoing.value = e.id;
+  try {
+    const res = await undoWorldbookLogEntry(e.id);
+    if (res.ok) toast('已撤回该条世界书修改', 'success');
+    else toast(res.error ?? '撤回失败', 'error');
+  } finally {
+    wbLogUndoing.value = '';
+  }
 }
 
 /* —— 自定义提示词:列表(摘要/总结/破限/时间标签),点开在弹窗里编辑大文本 —— */
@@ -1549,6 +1573,35 @@ function exportPublicApiDocument() {
       </Collapsible>
 
       <!-- 自定义清洗标签 -->
+      <Collapsible title="世界书修改记录" :open="false">
+        <p class="bbs-field-hint">柏宝书写回世界书时自动记录(哪本世界书、哪条、什么操作、什么时候);点「撤回」按备份恢复该条目。最多保留 200 条。</p>
+        <div v-if="apiSettings.worldbookLog.length" class="bbs-wblog-bar">
+          <span class="bbs-field-label">共 {{ apiSettings.worldbookLog.length }} 条</span>
+          <button class="bbs-btn bbs-btn-sm" type="button" @click="clearWorldbookLog">清空记录</button>
+        </div>
+        <ul v-if="apiSettings.worldbookLog.length" class="bbs-wblog-list">
+          <li v-for="e in apiSettings.worldbookLog" :key="e.id" class="bbs-wblog-item" :class="{ 'is-undone': e.undone }">
+            <div class="bbs-wblog-main">
+              <div class="bbs-wblog-path">{{ e.world }} › {{ e.entry }}</div>
+              <div class="bbs-wblog-meta">
+                {{ fmtWbLogTime(e.at) }} · {{ wbLogActionLabel(e.action) }} ·
+                <span :class="e.undone ? 'bbs-wblog-undone' : 'bbs-wblog-live'">{{ e.undone ? '已撤回' : '可撤回' }}</span>
+              </div>
+            </div>
+            <button
+              v-if="!e.undone"
+              class="bbs-btn bbs-btn-sm"
+              type="button"
+              :disabled="wbLogUndoing === e.id"
+              @click="onUndoWorldbookLog(e)"
+            >
+              撤回
+            </button>
+          </li>
+        </ul>
+        <p v-else class="bbs-field-hint">还没有写回记录。</p>
+      </Collapsible>
+
       <Collapsible title="自定义清洗标签" :open="false">
         <p class="bbs-field-hint">
           正文里若混入其它插件/世界书写的格式块(如状态栏 <code>&lt;snow&gt;…&lt;/snow&gt;</code>),
@@ -3903,6 +3956,57 @@ function exportPublicApiDocument() {
 }
 .bbs-exclude-count {
   font-size: 12px;
+  color: var(--bbs-ink-muted);
+}
+
+/* —— 世界书修改记录 —— */
+.bbs-wblog-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.bbs-wblog-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bbs-wblog-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--bbs-line);
+  border-radius: var(--bbs-radius-sm);
+  background: var(--bbs-surface-2);
+}
+.bbs-wblog-item.is-undone {
+  opacity: 0.62;
+}
+.bbs-wblog-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bbs-wblog-path {
+  font-size: 12.5px;
+  color: var(--bbs-ink);
+  word-break: break-word;
+}
+.bbs-wblog-meta {
+  font-size: 11px;
+  color: var(--bbs-ink-muted);
+}
+.bbs-wblog-live {
+  color: var(--bbs-accent);
+}
+.bbs-wblog-undone {
   color: var(--bbs-ink-muted);
 }
 

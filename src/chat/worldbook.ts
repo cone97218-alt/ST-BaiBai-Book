@@ -2,6 +2,7 @@
  * 初始化模式用:读取当前角色绑定的完整世界书(主世界书与附加世界书,含禁用条目)。
  * 摘要链路只读「被激活的条目」;这里要给 AI 看整本,便于拆分变量规则与剧情字段。
  */
+import { apiSettings } from '@/api/settings';
 import { getContext } from '@/st/context';
 import { ttStoreGet, ttStoreSet } from '@/st/tauritavern';
 import type { WorldbookEdit } from './types';
@@ -419,4 +420,19 @@ export async function restoreWorldbookBackup(
     }
   }
   return { ok: errors.length === 0 && restored > 0, restored, errors };
+}
+
+
+/** 按修改记录撤回单条世界书改动(世界书 + 条目);返回是否成功 */
+export async function undoWorldbookLogEntry(id: string): Promise<{ ok: boolean; error?: string }> {
+  const entry = apiSettings.worldbookLog.find(e => e.id === id);
+  if (!entry) return { ok: false, error: '找不到这条修改记录' };
+  if (entry.undone) return { ok: false, error: '这条修改已经撤回过了' };
+  if (!entry.backupId) return { ok: false, error: '缺少备份,无法撤回' };
+  const res = await restoreWorldbookBackup(entry.backupId, [{ world: entry.world, entry: entry.entry }]);
+  if (!res.ok && res.restored === 0) return { ok: false, error: res.errors[0] ?? '撤回失败' };
+  entry.undone = true;
+  entry.undoneAt = Date.now();
+  apiSettings.worldbookLog = [...apiSettings.worldbookLog];
+  return { ok: true };
 }

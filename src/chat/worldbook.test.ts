@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { applyWorldbookEdits, isDynamicMacro, readFullWorldbooks, restoreWorldbookBackup, stripBaibaiTitlePrefix, worldbookEntryAllowed, worldbookEntryKey } from './worldbook';
+import { apiSettings } from '@/api/settings';
+import { applyWorldbookEdits, isDynamicMacro, readFullWorldbooks, restoreWorldbookBackup, stripBaibaiTitlePrefix, undoWorldbookLogEntry, worldbookEntryAllowed, worldbookEntryKey } from './worldbook';
 
 const mem: Record<string, unknown> = {};
 
@@ -249,5 +250,33 @@ describe('会话世界书过滤键稳定性(标题加【柏宝书】前缀后不
   it('去前缀工具', () => {
     expect(stripBaibaiTitlePrefix('【柏宝书】B')).toBe('B');
     expect(stripBaibaiTitlePrefix('B')).toBe('B');
+  });
+});
+
+describe('世界书修改记录单条撤回', () => {
+  it('按记录里的 backupId 恢复条目并标记已撤回', async () => {
+    setupTt();
+    const entries = [
+      { name: 'A', content: '旧A', enabled: true, uid: 1 },
+      { name: 'B', content: '旧B', enabled: true, uid: 2 },
+    ];
+    setupWorldbook(entries);
+    const res = await applyWorldbookEdits([
+      { world: '书A', entry: 'A', action: 'rewrite', content: '新A', reason: '' },
+      { world: '书A', entry: 'B', action: 'disable', content: '', reason: '' },
+    ]);
+    expect(res.ok).toBe(true);
+    apiSettings.worldbookLog = [
+      { id: 'log1', at: 1, world: '书A', entry: 'A', action: 'rewrite', backupId: res.backupId! },
+      { id: 'log2', at: 1, world: '书A', entry: 'B', action: 'disable', backupId: res.backupId! },
+    ];
+    const undo = await undoWorldbookLogEntry('log1');
+    expect(undo.ok).toBe(true);
+    expect(entries[0]).toMatchObject({ name: 'A', content: '旧A', enabled: true });
+    // 另一条没被撤回
+    expect(entries[1]).toMatchObject({ name: 'B', enabled: false });
+    expect(apiSettings.worldbookLog.find(e => e.id === 'log1')?.undone).toBe(true);
+    expect(apiSettings.worldbookLog.find(e => e.id === 'log2')?.undone).toBeFalsy();
+    apiSettings.worldbookLog = [];
   });
 });

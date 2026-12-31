@@ -831,3 +831,13 @@
   - `regenerate` 重新生成前自动撤回被删掉的回复里已应用的修改;
   - `editAndRegenerate` 丢弃后续回复时同样自动撤回;`undoSessionChanges` 改为复用 `undoItemChanges`。
 - 测试:worldbook.test.ts 更新标题断言(写回不改名);全量 21 文件 311 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;版本 1.5.15。
+
+---
+
+## 65. 世界书修改记录（可单条撤回）（2026-12-31）
+
+- `ApiSettings.worldbookLog: WorldbookLogEntry[]`(id/at/world/entry/action/backupId/undone/undoneAt;最多 200 条,最新在前);新增 `addWorldbookLog` / `markWorldbookLogUndoneByBackup` / `clearWorldbookLog`。
+- 写回世界书成功时(`applyInitWorldbook`)自动按条目记录:世界书、原始条目名、操作(改写/禁用/删除)、时间、备份 id;撤回(单条卡片/会话/消息自动撤回)时对应记录标为「已撤回」。
+- `worldbook.ts` 新增 `undoWorldbookLogEntry(id)`:按记录的 backupId + 世界书/条目恢复并标记已撤回。
+- 设置页新增折叠区「世界书修改记录」:列出时间、世界书 › 条目、操作、可撤回/已撤回;每条未撤回的有「撤回」按钮;可清空记录(不撤回世界书)。不加额外小标签,避免界面冗杂。
+- 测试:worldbook.test.ts 新增单条撤回记录用例;全量 21 文件 312 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;版本 1.5.16。
