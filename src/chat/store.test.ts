@@ -208,8 +208,8 @@ describe('historyContentFor(多轮对话历史)', () => {
   it('初始化结果默认发内容级摘要(不是整份 JSON),并带轮次标记', () => {
     const item = initItem();
     const text = historyContentFor(item, { round: 3, totalRounds: 3 });
-    expect(text).toContain('第 3 轮初始化结果摘要 · 上一轮');
-    expect(text).toContain('这是你最近一次初始化输出');
+    expect(text).toContain('第 3 轮初始化结果摘要');
+    expect(text).not.toContain('上一轮');
     expect(text).toContain('变量规则文本');
     expect(text).toContain('字段表(1 项)');
     expect(text).toContain('- a: 字段a');
@@ -219,16 +219,17 @@ describe('historyContentFor(多轮对话历史)', () => {
     expect(() => JSON.parse(text)).toThrow();
   });
 
-  it('更早轮次用精简摘要并标明不是上一轮', () => {
+  it('更早轮次用精简摘要并只标第几轮', () => {
     const item = initItem();
     const text = historyContentFor(item, { round: 2, totalRounds: 3 });
-    expect(text).toContain('第 2 轮初始化结果摘要 · 上上轮');
-    expect(text).toContain('这是更早一轮的初始化输出,不是上一轮');
+    expect(text).toContain('第 2 轮初始化结果摘要');
+    expect(text).not.toContain('上上轮');
+    expect(text).not.toContain('上一轮');
     expect(text).toContain('字段表: 1 项(a)');
     expect(text).not.toContain('新内容: 只剩剧情');
   });
 
-  it('上一轮已写回条目不重复贴新内容', () => {
+  it('已写回条目不重复贴新内容', () => {
     const item = initItem({ worldbookApplied: { '书A::条目1': true } });
     const text = historyContentFor(item, { round: 3, totalRounds: 3 });
     expect(text).toContain('书A › 条目1(禁用, 已写回');
@@ -281,5 +282,51 @@ describe('historyContentFor(多轮对话历史)', () => {
     expect(JSON.parse(historyContentFor(proposal))).toEqual({ 说明: '改好了', 变量命令: "_.set('a', 1);" });
     const plain = { id: 'u1', role: 'user', content: ' 你好 ', at: 1 } as unknown as ChatItem;
     expect(historyContentFor(plain)).toBe('你好');
+  });
+});
+
+describe('执行反馈', () => {
+  it('初始化结果里写回/写入设置/世界书范围被应用后明确告诉模型', () => {
+    const item = {
+      id: 'a1',
+      role: 'assistant',
+      content: '已分析完成。',
+      at: 1,
+      init: {
+        rule: '变量规则文本',
+        vars: { json: { a: 1 }, meaning: '含义', rule: '规则' },
+        fields: [],
+        overlaps: [],
+        worldbookEdits: [{ world: '书A', entry: '条目1', action: 'disable', content: '', reason: '' }],
+        note: '处理说明',
+      },
+      worldbookApplied: { '书A::条目1': true },
+      initApplied: { rule: true, vars: true },
+      worldbookPick: { keep: ['书A::#1'], labels: { '书A::#1': '书A › 条目1' }, reason: '', applied: true },
+    } as unknown as ChatItem;
+    const text = historyContentFor(item, { round: 2, totalRounds: 3 });
+    expect(text).toContain('用户已执行：把你的变量规则写入 MVU 变量规则');
+    expect(text).toContain('用户已执行：把你的自定义变量模板覆盖到当前变量模板');
+    expect(text).toContain('用户已执行：把你的世界书改写写回世界书 1 条');
+    expect(text).toContain('用户已执行：按你的建议把本会话世界书范围调整为保留 1 条(书A › 条目1)');
+  });
+
+  it('普通回复与纠正结果后也附执行反馈', () => {
+    const plain = {
+      id: 'a1',
+      role: 'assistant',
+      content: '已处理',
+      at: 1,
+      settingsProposal: { changes: [{ key: 'injection.items', value: false }], applied: true, appliedChanges: [{ key: 'injection.items', label: '物品注入', oldValue: true, newValue: false }] },
+    } as unknown as ChatItem;
+    expect(historyContentFor(plain)).toContain('用户已执行：应用了你建议的设置修改(物品注入: true→false)');
+    const prop = {
+      id: 'a2',
+      role: 'assistant',
+      content: "_.set('a',1);",
+      at: 1,
+      proposal: { command: "_.set('a',1);", explanation: '改好', floor: 1, oldCommand: '', applied: true },
+    } as unknown as ChatItem;
+    expect(historyContentFor(prop)).toContain('用户已执行：确认覆盖并写回了该楼变量命令');
   });
 });

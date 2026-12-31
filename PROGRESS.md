@@ -863,3 +863,16 @@
 - 修复(chat/worldbook.ts):writeWorldbook 在 TavernHelper 写完后调用 flushWorldbookSave(world):动态 import ST 的 /scripts/world-info.js,取 worldInfoCache.get(world),调用 saveWorldInfo(world, data, true) 立即保存并取消挂起防抖(同时发出 WORLDINFO_UPDATED,让 lorebook 插件刷新)。apply/restore/清理前缀所有写入路径都走这里。
 - 另:若角色卡本身内嵌世界书(character_book),重新导入卡会把卡里内嵌的那份世界书恢复出来;若该卡是在写回之后导出/保存的,就会看到改过的内容——这不是柏宝书写入,需用原始卡文件验证。
 - 全量 21 文件 313 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;版本 1.5.18。
+
+---
+
+## 68. 历史轮次改为绝对编号 + 执行反馈（2026-12-31）
+
+- 轮次表述:初始化摘要头改为「【第 N 轮初始化结果摘要】」,去掉「上一轮/上上轮/更早」;用户消息在历史里加「【第 N 轮用户】」前缀,便于模型直接按第几轮对应;知识库同步说明。内容详略仍按是否最新一轮区分(最新轮完整、更早轮精简)。
+- 执行反馈:新增 `executionFeedbackOf(item)`,用户执行过 AI 的建议/输出时在历史里明确写出「【用户已执行：…】」:
+  - 变量规则写入 MVU 规则、自定义变量模板覆盖、世界书改写写回 N 条;
+  - 应用 AI 建议的本会话世界书范围(保留 N 条 / 恢复全部);
+  - 应用设置修改(列出 设置: 旧→新);
+  - 纠正命令确认覆盖并写回。
+  初始化摘要内联显示;普通回复/纠正结果后以「（用户已执行：…）」附在末尾。
+- 测试:store.test.ts 更新轮次断言并新增执行反馈 2 例;全量 21 文件 315 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;版本 1.5.19。

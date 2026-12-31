@@ -493,9 +493,42 @@ function clipText(text: string, max: number): string {
 }
 
 function roundLabelOf(round?: number, totalRounds?: number): { header: string; isLatest: boolean } {
-  if (!round || !totalRounds) return { header: '【上一轮初始化结果摘要】', isLatest: true };
-  const rel = round === totalRounds ? '上一轮' : round === totalRounds - 1 ? '上上轮' : `更早(第${round}轮)`;
-  return { header: `【第 ${round} 轮初始化结果摘要 · ${rel}】`, isLatest: round === totalRounds };
+  if (!round || !totalRounds) return { header: '【初始化结果摘要】', isLatest: true };
+  return { header: `【第 ${round} 轮初始化结果摘要】`, isLatest: round === totalRounds };
+}
+
+/** 用户已执行的操作反馈:明确告诉模型它的建议/输出已经被执行 */
+function executionFeedbackOf(item: ChatItem): string[] {
+  const out: string[] = [];
+  if (item.initApplied?.rule) out.push('用户已执行：把你的变量规则写入 MVU 变量规则');
+  if (item.initApplied?.vars) out.push('用户已执行：把你的自定义变量模板覆盖到当前变量模板');
+  const appliedEdits = (item.init?.worldbookEdits ?? []).filter(e => item.worldbookApplied?.[worldbookEntryKey(e.world, e.entry)]);
+  if (appliedEdits.length) {
+    const names = appliedEdits.slice(0, 10).map(e => `${e.world} › ${e.entry}(${actionLabel(e.action)})`).join('、');
+    out.push(`用户已执行：把你的世界书改写写回世界书 ${appliedEdits.length} 条(${names}${appliedEdits.length > 10 ? '…' : ''})`);
+  }
+  const p = item.worldbookPick;
+  if (p?.applied) {
+    if (p.keep === 'all') out.push('用户已执行：按你的建议恢复了本会话的全部世界书条目');
+    else {
+      const names = p.keep.slice(0, 8).map(k => p.labels?.[k] ?? k).join('、');
+      out.push(`用户已执行：按你的建议把本会话世界书范围调整为保留 ${p.keep.length} 条(${names}${p.keep.length > 8 ? '…' : ''})`);
+    }
+  }
+  if (item.settingsProposal?.applied) {
+    const changes = item.settingsProposal.appliedChanges ?? item.settingsProposal.changes;
+    const text = changes
+      .map(c => {
+        const label = 'label' in c && typeof c.label === 'string' ? c.label : c.key;
+        const oldV = 'oldValue' in c ? String(c.oldValue) : '';
+        const newV = 'newValue' in c ? String(c.newValue) : String(c.value);
+        return `${label}: ${oldV}→${newV}`;
+      })
+      .join('；');
+    out.push(`用户已执行：应用了你建议的设置修改(${text})`);
+  }
+  if (item.proposal?.applied) out.push('用户已执行：确认覆盖并写回了该楼变量命令');
+  return out;
 }
 
 /**
@@ -503,7 +536,7 @@ function roundLabelOf(round?: number, totalRounds?: number): { header: string; i
  * - 默认不发整份 JSON,但给足「能接着改」的内容:变量规则全文、自定义变量、字段含义、世界书改写(已写回/未写回 + 新内容);
  * - 更早的轮次只给精简摘要,避免多轮累积吃 token;
  * - 用户勾选「带入下一轮」的块额外附完整内容;
- * - 摘要头部标明第几轮与相对轮次(上一轮/上上轮/更早),避免模型分不清轮数。
+ * - 摘要头部只标「第 N 轮」绝对轮次;用户执行过的操作会以【用户已执行：…】明确告诉模型。
  */
 function initHistorySummary(item: ChatItem, round?: number, totalRounds?: number): string {
   const init = item.init!;
@@ -511,8 +544,8 @@ function initHistorySummary(item: ChatItem, round?: number, totalRounds?: number
   const { header, isLatest } = roundLabelOf(round, totalRounds);
   const carriedKeys = new Set(item.carryKeys ?? []);
   const lines: string[] = [header];
-  if (isLatest) lines.push('(这是你最近一次初始化输出;当前用户消息是新一轮)');
-  else lines.push('(这是更早一轮的初始化输出,不是上一轮)');
+  const feedback = executionFeedbackOf(item);
+  if (feedback.length) lines.push(...feedback.map(x => `【${x}】`));
 
   if (init.rule.trim()) {
     if (carriedKeys.has('rule')) lines.push('变量规则: 已生成(完整内容见下方「用户选择带入下一轮的内容」)');
@@ -636,10 +669,13 @@ export function historyContentFor(
   opts?: { round?: number; totalRounds?: number },
 ): string {
   if (item.init) return initHistorySummary(item, opts?.round, opts?.totalRounds);
+  const fb = executionFeedbackOf(item);
   if (item.proposal) {
-    return JSON.stringify({ 说明: item.proposal.explanation, 变量命令: item.proposal.command });
+    const base = JSON.stringify({ 说明: item.proposal.explanation, 变量命令: item.proposal.command });
+    return fb.length ? `${base}\n${fb.map(x => `（${x}）`).join('\n')}` : base;
   }
-  return item.content.trim();
+  const base = item.content.trim();
+  return fb.length ? `${base}${base ? '\n\n' : ''}${fb.map(x => `（${x}）`).join('\n')}` : base;
 }
 
 async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
@@ -674,7 +710,10 @@ async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
       if (m.role === 'user') round += 1;
       if (m.role === 'user' || m.role === 'assistant') {
         const text = historyContentFor(m, { round, totalRounds });
-        if (text) messages.push({ role: m.role, content: text });
+        if (text) {
+          const content = m.role === 'user' ? `【第 ${round} 轮用户】\n${text}` : text;
+          messages.push({ role: m.role, content });
+        }
       }
     }
 
@@ -798,7 +837,8 @@ export async function estimateRequestTokens(
   const historyText = items
     .map(i => {
       if (i.role === 'user') estRound += 1;
-      return { role: i.role, text: historyContentFor(i, { round: estRound, totalRounds }) };
+      const t = historyContentFor(i, { round: estRound, totalRounds });
+      return { role: i.role, text: i.role === 'user' && t ? `【第 ${estRound} 轮用户】\n${t}` : t };
     })
     .filter(i => i.text)
     .map(i => `${i.role === 'user' ? '用户' : '助手'}: ${i.text}`)
