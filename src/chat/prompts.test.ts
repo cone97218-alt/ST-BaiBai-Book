@@ -163,8 +163,20 @@ describe('初始化提示词:柏宝书 vs 世界书的归属', () => {
     const p = systemPromptFor('init');
     expect(p).toContain('放柏宝书(变量更新)');
     expect(p).toContain('留世界书(剧情应用)');
-    expect(p).toContain('怎么改变量,放柏宝书;变量变了之后剧情怎么演,留世界书');
-    expect(p).toContain('字段的解释与定义');
+    expect(p).toContain('变量本身怎么设、怎么变,放柏宝书;变量变了之后剧情怎么演,留世界书');
+    expect(p).toContain('字段在剧情中的解释与定义');
+    expect(p).toContain('取值范围、初始值或默认值属于变量本身的设定,归柏宝书');
     expect(p).toContain('不要把「剧情怎么演」搬进变量规则');
+  });
+});
+
+describe('MVU 基础知识', () => {
+  it('知识库包含 MVU 两种模式与常见命令形态', () => {
+    const p = systemPromptFor('init');
+    expect(p).toContain('MVU 变量');
+    expect(p).toContain('stat_data');
+    expect(p).toContain('mvu_update');
+    expect(p).toContain('_.set');
+    expect(p).toContain('_.add');
   });
 });
