@@ -88,6 +88,8 @@ export interface ChatItem {
   initApplied?: { rule?: boolean; vars?: boolean; worldbook?: boolean };
   /** 世界书逐条写回状态:键为 世界书::条目 */
   worldbookApplied?: Record<string, boolean>;
+  /** 初始化结果里用户选择「带入下一轮」的块:rule / vars / field:i / wb:i */
+  carryKeys?: string[];
   /** 初始化覆盖前的旧值,用于撤回 */
   initUndo?: {
     rule?: string;

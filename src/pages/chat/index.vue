@@ -36,6 +36,7 @@ import {
   regenerate,
   sendMessage,
   sessionsForMode,
+  setItemCarry,
   setSessionWorldbookFilter,
   stopChat,
   switchSession,
@@ -556,6 +557,20 @@ async function onDeleteSession(): Promise<void> {
   await deleteSession(chatState.mode, activeId.value);
 }
 
+/* ============ 带入下一轮(初始化结果按块选择) ============ */
+function isCarried(item: ChatItem, key: string): boolean {
+  return !!item.carryKeys?.includes(key);
+}
+async function toggleCarry(item: ChatItem, key: string): Promise<void> {
+  const cur = item.carryKeys ?? [];
+  const next = cur.includes(key) ? cur.filter(k => k !== key) : [...cur, key];
+  await setItemCarry(chatState.mode, item.id, next);
+  scheduleTokenEstimate();
+}
+const carriedCount = computed(() =>
+  items.value.reduce((n, i) => n + (i.role === 'assistant' ? i.carryKeys?.length ?? 0 : 0), 0),
+);
+
 /* ============ 展示 ============ */
 function formatInitVars(vars: InitVars): string {
   const parts: string[] = [];
@@ -576,7 +591,7 @@ watch(
     () => chatState.mode,
     () => activeId.value,
     () => items.value.length,
-    () => items.value.map(i => `${i.content.length}:${i.proposal?.command.length ?? 0}:${i.init?.rule.length ?? 0}`).join(','),
+    () => items.value.map(i => `${i.content.length}:${i.proposal?.command.length ?? 0}:${i.init?.rule.length ?? 0}:${(i.carryKeys ?? []).join('+')}`).join(','),
     () => apiSettings.chatSpoilerGuard,
     () => apiSettings.chatAllowSettingsEdit,
     () => (wbFilter.value ?? ['__all__']).join(','),
@@ -721,15 +736,26 @@ watch(
               <div v-if="item.init.rule" class="bbs-chat-init-block">
                 <div class="bbs-chat-init-head">
                   <div class="bbs-chat-init-title">生成格式与规则</div>
-                  <button
-                    v-if="!item.initApplied?.rule && initEditKey !== initKey(item, 'rule')"
-                    type="button"
-                    class="bbs-chat-act"
-                    title="编辑变量规则"
-                    @click="startEditRule(item)"
-                  >
-                    <Icon name="edit" />
-                  </button>
+                  <div class="bbs-chat-init-head-acts">
+                    <button
+                      type="button"
+                      class="bbs-chat-carry"
+                      :class="{ 'is-on': isCarried(item, 'rule') }"
+                      title="下一轮把这块完整内容一起发给 AI"
+                      @click="toggleCarry(item, 'rule')"
+                    >
+                      {{ isCarried(item, 'rule') ? '已带入' : '带入下一轮' }}
+                    </button>
+                    <button
+                      v-if="!item.initApplied?.rule && initEditKey !== initKey(item, 'rule')"
+                      type="button"
+                      class="bbs-chat-act"
+                      title="编辑变量规则"
+                      @click="startEditRule(item)"
+                    >
+                      <Icon name="edit" />
+                    </button>
+                  </div>
                 </div>
                 <template v-if="initEditKey === initKey(item, 'rule')">
                   <textarea v-model="initRuleDraft" class="bbs-chat-init-textarea" rows="8"></textarea>
@@ -760,15 +786,26 @@ watch(
               <div v-if="item.init.vars" class="bbs-chat-init-block">
                 <div class="bbs-chat-init-head">
                   <div class="bbs-chat-init-title">自定义变量</div>
-                  <button
-                    v-if="!item.initApplied?.vars && initEditKey !== initKey(item, 'vars')"
-                    type="button"
-                    class="bbs-chat-act"
-                    title="编辑自定义变量"
-                    @click="startEditVars(item)"
-                  >
-                    <Icon name="edit" />
-                  </button>
+                  <div class="bbs-chat-init-head-acts">
+                    <button
+                      type="button"
+                      class="bbs-chat-carry"
+                      :class="{ 'is-on': isCarried(item, 'vars') }"
+                      title="下一轮把这块完整内容一起发给 AI"
+                      @click="toggleCarry(item, 'vars')"
+                    >
+                      {{ isCarried(item, 'vars') ? '已带入' : '带入下一轮' }}
+                    </button>
+                    <button
+                      v-if="!item.initApplied?.vars && initEditKey !== initKey(item, 'vars')"
+                      type="button"
+                      class="bbs-chat-act"
+                      title="编辑自定义变量"
+                      @click="startEditVars(item)"
+                    >
+                      <Icon name="edit" />
+                    </button>
+                  </div>
                 </div>
                 <template v-if="initEditKey === initKey(item, 'vars')">
                   <label class="bbs-chat-init-field">
@@ -834,6 +871,15 @@ watch(
                       {{ e.action === 'disable' ? '禁用' : e.action === 'delete' ? '删除' : '改写' }}
                     </span>
                     <span v-if="isWbApplied(item, e)" class="bbs-chat-applied">已写回</span>
+                    <button
+                      type="button"
+                      class="bbs-chat-carry"
+                      :class="{ 'is-on': isCarried(item, `wb:${i}`) }"
+                      title="下一轮把这条改写完整内容一起发给 AI"
+                      @click="toggleCarry(item, `wb:${i}`)"
+                    >
+                      {{ isCarried(item, `wb:${i}`) ? '已带入' : '带入下一轮' }}
+                    </button>
                     <button
                       v-if="!isWbApplied(item, e) && initEditKey !== initKey(item, `wb:${i}`)"
                       type="button"
@@ -918,6 +964,14 @@ watch(
                       <div class="bbs-chat-field-head">
                         <span class="bbs-chat-field-path">{{ f.path }}</span>
                         <span v-if="f.storyRelated" class="bbs-chat-tag">剧情相关</span>
+                        <button
+                          type="button"
+                          class="bbs-chat-carry"
+                          :class="{ 'is-on': isCarried(item, `field:${i}`) }"
+                          @click="toggleCarry(item, `field:${i}`)"
+                        >
+                          {{ isCarried(item, `field:${i}`) ? '已带入' : '带入下一轮' }}
+                        </button>
                       </div>
                       <div class="bbs-chat-field-meaning">
                         {{ f.meaning }}<template v-if="f.note"> · {{ f.note }}</template>
@@ -930,6 +984,14 @@ watch(
                     <div class="bbs-chat-field-head">
                       <span class="bbs-chat-field-path">{{ f.path }}</span>
                       <span v-if="f.storyRelated" class="bbs-chat-tag">剧情相关</span>
+                      <button
+                        type="button"
+                        class="bbs-chat-carry"
+                        :class="{ 'is-on': isCarried(item, `field:${i}`) }"
+                        @click="toggleCarry(item, `field:${i}`)"
+                      >
+                        {{ isCarried(item, `field:${i}`) ? '已带入' : '带入下一轮' }}
+                      </button>
                     </div>
                     <div class="bbs-chat-field-meaning">
                       {{ f.meaning }}<template v-if="f.note"> · {{ f.note }}</template>
@@ -1053,6 +1115,7 @@ watch(
           <Icon name="checklist" />
           <span>世界书：{{ wbFilterLabel }}</span>
         </button>
+        <span v-if="carriedCount" class="bbs-chat-carry-hint" title="上一轮初始化结果里勾选了「带入下一轮」的内容,会一起发给 AI">已带入 {{ carriedCount }} 项</span>
         <span class="bbs-chat-foot-tokens" :title="tokenTitle">{{ tokenLabel }}</span>
       </div>
       <div class="bbs-chat-foot-row">
@@ -1100,6 +1163,13 @@ watch(
               <span class="bbs-chat-switch-hint">助手可提出设置修改,确认后生效</span>
             </div>
             <BbsSwitch v-model="apiSettings.chatAllowSettingsEdit" aria-label="允许助手修改设置" />
+          </div>
+          <div class="bbs-chat-switch-row">
+            <div class="bbs-chat-switch-text">
+              <span class="bbs-chat-switch-label">允许助手调整世界书范围</span>
+              <span class="bbs-chat-switch-hint">助手可在回复末尾建议本会话保留的条目,自动应用</span>
+            </div>
+            <BbsSwitch v-model="apiSettings.chatAutoPickWorldbook" aria-label="允许助手调整世界书范围" />
           </div>
         </div>
 
@@ -1373,10 +1443,10 @@ watch(
 .bbs-chat-row.assistant {
   justify-content: flex-start;
 }
-/* 文档式全宽消息块:左右撑满,靠底色区分说话人 */
+/* 对话气泡:用户靠右、AI 靠左;保留圆角与双色 */
 .bbs-chat-bubble {
-  width: 100%;
-  max-width: none;
+  width: auto;
+  max-width: 84%;
   min-width: 0;
   padding: 10px 12px;
   border: 1px solid var(--bbs-line);
@@ -1601,17 +1671,23 @@ watch(
   gap: 6px;
   flex-wrap: wrap;
 }
+.bbs-chat-field-head .bbs-chat-carry {
+  margin-left: auto;
+}
 .bbs-chat-field-path {
   font-family: var(--bbs-font-mono);
   font-size: 12px;
   color: var(--bbs-ink);
 }
 .bbs-chat-tag {
-  font-size: 11px;
-  padding: 0 6px;
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  line-height: 1.5;
+  padding: 0 5px;
   border-radius: var(--bbs-radius-pill);
   border: 1px solid var(--bbs-accent);
   color: var(--bbs-accent);
+  white-space: nowrap;
 }
 .bbs-chat-field-meaning {
   color: var(--bbs-ink-soft);
@@ -1984,6 +2060,40 @@ watch(
   justify-content: space-between;
   gap: 8px;
 }
+.bbs-chat-init-head-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.bbs-chat-carry {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid var(--bbs-line-strong);
+  border-radius: var(--bbs-radius-pill);
+  background: transparent;
+  color: var(--bbs-ink-muted);
+  font-family: inherit;
+  font-size: 10.5px;
+  line-height: 1.6;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.bbs-chat-carry:hover {
+  color: var(--bbs-accent);
+  border-color: var(--bbs-accent);
+}
+.bbs-chat-carry.is-on {
+  color: var(--bbs-accent);
+  border-color: var(--bbs-accent);
+  background: var(--bbs-accent-soft);
+}
+.bbs-chat-carry-hint {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--bbs-accent);
+  white-space: nowrap;
+}
 .bbs-chat-init-field {
   display: flex;
   flex-direction: column;
@@ -2188,8 +2298,11 @@ watch(
 
 @media (max-width: 640px) {
   .bbs-chat-bubble {
-    max-width: none;
+    max-width: 88%;
     padding: 9px 10px;
+  }
+  .bbs-chat-bubble.is-editing {
+    max-width: none;
   }
   .bbs-chat-list {
     padding: 10px 8px 8px;

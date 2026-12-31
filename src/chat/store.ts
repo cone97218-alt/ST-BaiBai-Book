@@ -5,7 +5,7 @@
  */
 import { reactive } from 'vue';
 import { mainApiAvailable, requestCompletion, requestViaMainApi, type ChatMsg } from '@/api/client';
-import { currentCharKey, currentCharMvuRule, getChannelForTask, setCurrentCharMvuRule } from '@/api/settings';
+import { apiSettings, currentCharKey, currentCharMvuRule, getChannelForTask, setCurrentCharMvuRule } from '@/api/settings';
 import { prevAiFloor } from '@/memory/engine';
 import { refreshInjection } from '@/memory/inject';
 import { applyMvuUpdateForFloor, restoreMvuCommandForFloor } from '@/memory/mvuSync';
@@ -17,7 +17,8 @@ import { toast } from '@/st/toast';
 import { buildCorrectionSystem, buildFreeChatSystem, buildInitSystem, parseCorrectionResponse, parseInitOutput } from './prompts';
 import { applySettingChanges, extractSettingsPatch, stripSettingsPatchForStreaming } from './settingsPatch';
 import type { ChatItem, ChatMode, InitVars, WorldbookEdit } from './types';
-import { applyWorldbookEdits, restoreWorldbookBackup } from './worldbook';
+import { applyWorldbookEdits, readFullWorldbooks, restoreWorldbookBackup, worldbookEntryKey } from './worldbook';
+import { extractWorldbookPick, stripWorldbookPickForStreaming } from './worldbookPick';
 
 const NS = 'baibai-book-chat';
 const KEY = 'threads';
@@ -391,31 +392,87 @@ function splitInlineThinking(text: string): { content: string; reasoning: string
   return splitStreamingThinking(text);
 }
 
+function actionLabel(action: WorldbookEdit['action']): string {
+  return action === 'delete' ? '删除' : action === 'disable' ? '禁用' : '改写';
+}
+
+/** 初始化结果默认只发一段极简摘要(不发整份 JSON),避免每轮重复消耗大量 token */
+function initHistorySummary(item: ChatItem): string {
+  const init = item.init!;
+  const applied = item.worldbookApplied ?? {};
+  const lines: string[] = ['【上一轮初始化结果摘要】'];
+  lines.push(`变量规则: ${init.rule.trim() ? `已生成(${init.rule.length}字)` : '未生成'}`);
+  lines.push(
+    init.vars
+      ? `自定义变量: 已生成(结构 ${Object.keys(init.vars.json ?? {}).length} 项,含义 ${init.vars.meaning.length} 字,规则 ${init.vars.rule.length} 字)`
+      : '自定义变量: 未生成',
+  );
+  const fieldPaths = init.fields.map(f => f.path).filter(Boolean);
+  lines.push(
+    `字段表: ${init.fields.length} 项${fieldPaths.length ? `(${fieldPaths.slice(0, 30).join('、')}${fieldPaths.length > 30 ? '…' : ''})` : ''}`,
+  );
+  if (init.overlaps.length) lines.push(`重复内容: ${init.overlaps.length} 项`);
+  if (init.worldbookEdits.length) {
+    const appliedEdits = init.worldbookEdits.filter(e => applied[worldbookEntryKey(e.world, e.entry)]);
+    const pendingEdits = init.worldbookEdits.filter(e => !applied[worldbookEntryKey(e.world, e.entry)]);
+    const fmt = (e: WorldbookEdit): string => `${e.world} › ${e.entry}(${actionLabel(e.action)})`;
+    lines.push(
+      `世界书改写: 共 ${init.worldbookEdits.length} 条; 已写回 ${appliedEdits.length} 条${appliedEdits.length ? `(${appliedEdits.slice(0, 20).map(fmt).join('、')}${appliedEdits.length > 20 ? '…' : ''})` : ''}; 未写回 ${pendingEdits.length} 条${pendingEdits.length ? `(${pendingEdits.slice(0, 20).map(fmt).join('、')}${pendingEdits.length > 20 ? '…' : ''})` : ''}`,
+    );
+  }
+  if (init.note.trim()) lines.push(`说明: ${init.note.trim().slice(0, 300)}`);
+  if (item.carryKeys?.length) {
+    const carried: string[] = [];
+    for (const key of item.carryKeys) {
+      const text = carryContentOf(item, key);
+      if (text) carried.push(text);
+    }
+    if (carried.length) {
+      lines.push('', '【用户选择带入下一轮的内容】', ...carried);
+    }
+  }
+  return lines.join('\n');
+}
+
+/** 初始化结果中用户勾选「带入下一轮」的单块完整内容 */
+function carryContentOf(item: ChatItem, key: string): string {
+  const init = item.init;
+  if (!init) return '';
+  if (key === 'rule') return init.rule.trim() ? `变量规则:\n${init.rule}` : '';
+  if (key === 'vars') {
+    if (!init.vars) return '';
+    const v = init.vars;
+    return `自定义变量:\n结构: ${JSON.stringify(v.json)}\n含义: ${v.meaning}\n规则: ${v.rule}`;
+  }
+  if (key.startsWith('field:')) {
+    const idx = Number(key.slice(6));
+    const f = init.fields[idx];
+    if (!f) return '';
+    return `字段: ${JSON.stringify({ 路径: f.path, 含义: f.meaning, 剧情相关: f.storyRelated, 备注: f.note })}`;
+  }
+  if (key.startsWith('wb:')) {
+    const idx = Number(key.slice(3));
+    const e = init.worldbookEdits[idx];
+    if (!e) return '';
+    return `世界书改写: ${JSON.stringify({
+      世界书: e.world,
+      条目: e.entry,
+      操作: actionLabel(e.action),
+      新内容: e.content,
+      说明: e.reason,
+    })}`;
+  }
+  return '';
+}
+
 /**
  * 把一条会话消息还原成发给模型的历史文本。
- * 纠正/初始化的结构化结果只存在 item.proposal / item.init 里,气泡 content 只显示简短说明;
- * 若直接发 content,模型在后续追问里就看不到上一轮的完整 JSON(会以为没处理过)。
+ * - 初始化:默认只发极简摘要(已写回/未写回状态等),用户点「带入下一轮」的块才附完整内容;
+ * - 纠正:说明 + 命令很小,照常发送;
+ * - 普通消息:气泡正文。
  */
 export function historyContentFor(item: ChatItem): string {
-  if (item.init) {
-    const init = item.init;
-    return JSON.stringify({
-      变量规则: init.rule,
-      自定义变量: init.vars
-        ? { 结构: init.vars.json, 含义: init.vars.meaning, 规则: init.vars.rule }
-        : { 结构: {}, 含义: '', 规则: '' },
-      字段: init.fields.map(f => ({ 路径: f.path, 含义: f.meaning, 剧情相关: f.storyRelated, 备注: f.note })),
-      重复内容: init.overlaps,
-      世界书改写: init.worldbookEdits.map(e => ({
-        世界书: e.world,
-        条目: e.entry,
-        操作: e.action === 'delete' ? '删除' : e.action === 'disable' ? '禁用' : '改写',
-        新内容: e.content,
-        说明: e.reason,
-      })),
-      说明: init.note,
-    });
-  }
+  if (item.init) return initHistorySummary(item);
   if (item.proposal) {
     return JSON.stringify({ 说明: item.proposal.explanation, 变量命令: item.proposal.command });
   }
@@ -460,7 +517,7 @@ async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
       (_d, full) => {
         if (chatState.chatId !== startChatId || !chatState.sessions.some(s => s.id === startSessionId)) return;
         const split = splitStreamingThinking(full);
-        const shown = stripSettingsPatchForStreaming(split.content);
+        const shown = stripSettingsPatchForStreaming(stripWorldbookPickForStreaming(split.content));
         if (placeholder.content !== shown) placeholder.content = shown;
         if (split.reasoning) {
           const r = normalizeReasoningText(split.reasoning);
@@ -479,12 +536,34 @@ async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
       placeholder.stopped = true;
       if (!placeholder.content.trim()) placeholder.content = '(已停止)';
     } else {
-      const patch = extractSettingsPatch(result);
+      const pick = extractWorldbookPick(result);
+      const patch = extractSettingsPatch(pick.clean);
       const split = splitInlineThinking(patch.clean);
       if (split.reasoning && !placeholder.reasoning) placeholder.reasoning = normalizeReasoningText(split.reasoning);
       const clean = split.content;
       const hasPatch = patch.changes.length > 0;
       if (hasPatch) placeholder.settingsProposal = { changes: patch.changes };
+      // AI 建议的本会话世界书范围:不额外请求,直接应用到当前会话
+      if (pick.keep !== null && apiSettings.chatAutoPickWorldbook) {
+        try {
+          if (pick.keep === 'all') {
+            delete session.worldbookFilter;
+            await saveChatState();
+            toast('AI 已恢复本会话的全部世界书条目', 'info');
+          } else {
+            const dump = await readFullWorldbooks();
+            const validSet = new Set(dump.entries.map(e => worldbookEntryKey(e.world, e.name)));
+            const valid = pick.keep.filter(k => validSet.has(k));
+            if (valid.length) {
+              session.worldbookFilter = valid;
+              await saveChatState();
+              toast(`AI 已将本会话世界书范围调整为 ${valid.length} 条`, 'info');
+            }
+          }
+        } catch {
+          /* 应用失败不影响回复 */
+        }
+      }
       if (mode === 'free') {
         placeholder.content = clean;
         if (!placeholder.content && !hasPatch) throw new Error('模型返回空内容');
@@ -632,6 +711,16 @@ export async function editAndRegenerate(mode: ChatMode, userId: string, text: st
   session.updatedAt = Date.now();
   await saveChatState();
   await generate(mode, session.id);
+}
+
+/** 设置某条消息要「带入下一轮」的内容块;空数组则取消 */
+export async function setItemCarry(mode: ChatMode, id: string, keys: string[]): Promise<boolean> {
+  const found = findItem(id);
+  if (!found) return false;
+  if (keys.length) found.item.carryKeys = [...new Set(keys)];
+  else delete found.item.carryKeys;
+  await saveChatState();
+  return true;
 }
 
 /** 设置当前会话的世界书条目勾选;传 null = 全部(不筛选) */

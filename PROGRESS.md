@@ -679,3 +679,25 @@
   - 初始化卡片「世界书改写」块新增一行「世界书生效占用:约 A tokens → 约 B tokens」(按当前角色世界书原文与改写/禁用/删除计算,禁用/删除算 0,改写按新内容)。
   - 顶栏/底栏总 token 随勾选变化重新估算(估算与发送均使用会话过滤)。
 - 测试:`store.test.ts` 新增会话勾选持久化/新会话独立/恢复全部用例;全量 20 文件 296 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;未 commit/push。
+
+---
+
+## 50. 对话气泡恢复左右对齐 + 标签不竖排（2026-12-31）
+
+- 气泡:用户消息靠右、AI 靠左,恢复 `width:auto; max-width:84%`(移动端 88%),保留圆角与用户/助手双色;编辑态仍全宽无限制。
+- 标签:`.bbs-chat-tag` 改为 `flex:0 0 auto; white-space:nowrap; font-size:10.5px; padding:0 5px`,世界书条目选择弹窗与初始化结果卡片里的「禁用/改写/删除/剧情相关」等不再被长条目名挤成竖条。
+- 已构建并同步 `dist`;未 commit/push。热更新/ AI 选条目 / JSON 历史三条待与用户确认后再做。
+
+---
+
+## 51. AI 自动调整世界书范围 + 初始化历史摘要/按块带入下一轮（2026-12-31）
+
+- **AI 自动调整世界书范围(零额外请求)**:
+  - 新设置 `chatAutoPickWorldbook`(默认开,对话设置 → 权限 → 「允许助手调整世界书范围」);开启时三种模式系统提示词追加说明,允许 AI 在回复末尾输出 `<WorldbookPick>{"keep":["世界书::条目名"],"reason":"…"}</WorldbookPick>`(或 `"keep":"all"` 恢复全部)。
+  - 新增 `src/chat/worldbookPick.ts`:`extractWorldbookPick` 解析并从正文剥离;`stripWorldbookPickForStreaming` 流式隐藏未闭合块。
+  - `chat/store.ts` 生成结束后解析并校验条目键(必须在当前角色绑定世界书中),自动写入当前会话 `worldbookFilter`,toast 提示条数;世界书选择弹窗/标签同步反映。
+- **初始化历史改为默认摘要 + 按块带入**:
+  - `historyContentFor` 对初始化消息默认只发「上一轮初始化结果摘要」(变量规则/自定义变量/字段路径/重复内容/世界书改写已写回与未写回清单/说明),不再每轮重发整份 JSON;纠正消息仍发说明+命令(很小)。
+  - 初始化卡片各块新增「带入下一轮 / 已带入」小按钮:生成格式与规则、自定义变量、每条字段(`field:i`)、每条世界书改写(`wb:i`);选择存 `ChatItem.carryKeys`(随对话保存),被选中的块以完整内容附在摘要后的「用户选择带入下一轮的内容」里;输入框上方显示「已带入 N 项」。
+  - 新增 `setItemCarry(mode,id,keys)`;token 估算随带入项变化。
+- 测试:新增 `worldbookPick.test.ts`(4 例),更新 `store.test.ts` 历史用例(默认摘要、已写回标注、只带入选中块);全量 21 文件 301 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;未 commit/push。

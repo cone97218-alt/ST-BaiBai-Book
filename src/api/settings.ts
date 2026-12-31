@@ -285,6 +285,8 @@ export interface ApiSettings {
   chatSpoilerGuard: boolean;
   /** 对话设置修改权限:开启时助手可以在对话里提出设置修改建议,确认后写回 */
   chatAllowSettingsEdit: boolean;
+  /** 允许 AI 在回复末尾建议本会话的世界书条目范围(不额外请求,自动应用到当前会话) */
+  chatAutoPickWorldbook: boolean;
   /** 自动摘要开关。开启即一并启用:自动隐藏、积压拦截;正文时间标签默认随它开启,可用 timeTagEnabled 单独关闭。 */
   autoSummaryEnabled: boolean;
   /** 是否向主对话注入「正文时间标签提示词」(让 AI 在正文前后标 <bbs_start>/<bbs_end>)。关掉后摘要改用无标签模式自行推断时间。 */
@@ -455,6 +457,7 @@ function defaults(): ApiSettings {
     chatPrompts: { free: '', correct: '', init: '' },
     chatSpoilerGuard: true,
     chatAllowSettingsEdit: false,
+    chatAutoPickWorldbook: true,
     autoSummaryEnabled: true,
     timeTagEnabled: true,
     summaryOnlyMode: false,
@@ -868,6 +871,7 @@ function applyInto(target: ApiSettings, src: ApiSettings): void {
   target.chatPrompts = src.chatPrompts;
   target.chatSpoilerGuard = src.chatSpoilerGuard;
   target.chatAllowSettingsEdit = src.chatAllowSettingsEdit;
+  target.chatAutoPickWorldbook = src.chatAutoPickWorldbook;
   target.autoSummaryEnabled = src.autoSummaryEnabled;
   target.timeTagEnabled = src.timeTagEnabled;
   target.summaryOnlyMode = src.summaryOnlyMode;

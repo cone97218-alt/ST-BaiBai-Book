@@ -157,12 +157,22 @@ ${lines.join('\n')}
 - 如果用户要改的设置不在列表里,直接说明不能在对话里改,建议到设置页手动修改。`;
 }
 
+const WORLDBOOK_PICK_PROMPT = `【世界书范围】
+如果本轮任务明显只需要部分世界书条目,你可以在回复末尾附加一个选择块,建议本会话从下一条消息起只保留这些条目(可节省 token):
+<WorldbookPick>
+{"keep":["世界书::条目名"],"reason":"简短理由"}
+</WorldbookPick>
+- 只能从你当前看到的世界书条目里选,世界书名称与条目名必须原样,不要编造;
+- 如果认为应该恢复全部条目,输出 {"keep":"all"}；
+- 没有需要调整时不要输出这个块;选择块不会显示给用户,只用于程序调整范围。`;
+
 export function systemPromptFor(mode: ChatMode): string {
   const custom = (apiSettings.chatPrompts?.[mode] ?? '').trim();
   const base = custom || DEFAULT_CHAT_PROMPTS[mode];
   const parts = [base, MEMORY_KNOWLEDGE];
   if (apiSettings.chatSpoilerGuard) parts.push(SPOILER_GUARD_PROMPT);
   if (apiSettings.chatAllowSettingsEdit) parts.push(settingsEditPrompt());
+  if (apiSettings.chatAutoPickWorldbook) parts.push(WORLDBOOK_PICK_PROMPT);
   return parts.join('\n\n');
 }
 
@@ -205,7 +215,7 @@ export function currentSettingsText(includeTemplates = false): string {
   const customPrompts = Object.values(apiSettings.prompts ?? {}).filter(v => typeof v === 'string' && v.trim()).length;
   const customChatPrompts = Object.values(apiSettings.chatPrompts ?? {}).filter(v => typeof v === 'string' && v.trim()).length;
   lines.push(`提示词覆盖: 摘要与注入自定义 ${customPrompts} 项; 对话提示词自定义 ${customChatPrompts} 项; 排除角色 ${apiSettings.excludedChars.length} 个; 自定义剔除标签 ${apiSettings.customStripTags.length} 个`);
-  lines.push(`对话权限: 防剧透 ${onOff(apiSettings.chatSpoilerGuard)}; 允许助手修改设置 ${onOff(apiSettings.chatAllowSettingsEdit)}`);
+  lines.push(`对话权限: 防剧透 ${onOff(apiSettings.chatSpoilerGuard)}; 允许助手修改设置 ${onOff(apiSettings.chatAllowSettingsEdit)}; 允许助手调整世界书范围 ${onOff(apiSettings.chatAutoPickWorldbook)}`);
   if (includeTemplates) {
     const g = formatVarTemplate('全局模板', tpls.global);
     const c = formatVarTemplate('角色模板', tpls.char);
