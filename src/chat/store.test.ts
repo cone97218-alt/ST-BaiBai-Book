@@ -427,3 +427,34 @@ describe('删除消息级联截断', () => {
     expect(chatState.sessions[0].items.map(i => i.id)).toEqual(['u1', 'a1']);
   });
 });
+
+describe('上一轮发送给 AI 的全文(getLastSentRequest)', () => {
+  it('发送后记录系统提示词各模块与对话历史;删除会话时清理', async () => {
+    const client = await import('@/api/client');
+    const store = await import('./store');
+    vi.spyOn(client, 'mainApiAvailable').mockReturnValue(true);
+    vi.spyOn(client, 'requestViaMainApi').mockResolvedValue('收到');
+    chatState.chatId = 'chat-1';
+    chatState.loaded = true;
+    chatState.mode = 'free';
+    chatState.sessions = [];
+    chatState.active = { free: '', correct: '', init: '' };
+
+    await store.sendMessage('你好');
+    const sent = store.getLastSentRequest();
+    expect(sent).toBeTruthy();
+    expect(sent!.mode).toBe('free');
+    expect(sent!.blocks.map(b => b.title)).toContain('系统提示词');
+    expect(sent!.blocks.map(b => b.title)).toContain('当前设置');
+    expect(sent!.history).toHaveLength(1);
+    expect(sent!.history[0]).toMatchObject({ role: 'user', label: '第 1 轮用户' });
+    expect(sent!.history[0].content).toBe('【第 1 轮用户】\n你好');
+    // 系统提示词各模块拼回去就是实际发送的 system 内容
+    const joined = sent!.blocks.map(b => b.content).join('\n\n');
+    expect(joined).toContain('【当前设置】');
+
+    const sid = chatState.active.free;
+    await store.deleteSession('free', sid);
+    expect(store.getLastSentRequest(sid)).toBeNull();
+  });
+});

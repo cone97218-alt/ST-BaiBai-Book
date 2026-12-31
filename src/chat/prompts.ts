@@ -317,44 +317,55 @@ function recentStoryText(chat: STMessage[]): string {
     .join('\n\n');
 }
 
-export async function buildFreeChatSystem(): Promise<string> {
+/** 系统提示词的一个模块(供「上一轮发送给 AI 的全文」查看器按模块展示) */
+export interface SystemBlock {
+  title: string;
+  content: string;
+}
+
+export async function buildFreeChatSystem(): Promise<{ system: string; blocks: SystemBlock[] }> {
   const ctx = getContext();
   const chat = ctx?.chat ?? [];
   const { user, char } = { user: ctx?.name1 || '主角', char: ctx?.name2 || '角色' };
-  const blocks: string[] = [systemPromptFor('free'), currentSettingsText(false)];
+  const blocks: SystemBlock[] = [];
+  const push = (title: string, content: string): void => {
+    if (content.trim()) blocks.push({ title, content });
+  };
+  push('系统提示词', systemPromptFor('free'));
+  push('当前设置', currentSettingsText(false));
 
   const charCard = fetchCharCard();
-  if (charCard) blocks.push(`【角色卡】\n${charCard}`);
+  if (charCard) push('角色卡', `【角色卡】\n${charCard}`);
   const persona = fetchUserPersona();
-  if (persona) blocks.push(`【主角设定】\n${persona}`);
+  if (persona) push('主角设定', `【主角设定】\n${persona}`);
 
   try {
     const indices: number[] = [];
     for (let i = Math.max(0, chat.length - 8); i < chat.length; i++) indices.push(i);
     // 自由对话只读当前激活的世界书条目,不做会话级条目勾选;EJS 条件条目按最新楼变量求值
     const wi = await fetchWorldInfo(chat, indices, user, char, undefined, { stateFloor: 'latest' });
-    if (wi.trim()) blocks.push(`【世界书】\n${clip(wi, 12000)}`);
+    if (wi.trim()) push('世界书', `【世界书】\n${clip(wi, 12000)}`);
   } catch {
     /* 世界书读取失败不影响对话 */
   }
 
   const state = buildStateInjectionText();
-  if (state.trim()) blocks.push(`【当前状态】\n${clip(state, 8000)}`);
+  if (state.trim()) push('当前状态', `【当前状态】\n${clip(state, 8000)}`);
   const history = buildHistoryInjectionText();
-  if (history.trim()) blocks.push(`【历史摘要】\n${clip(history, 8000)}`);
+  if (history.trim()) push('历史摘要', `【历史摘要】\n${clip(history, 8000)}`);
   const recent = recentStoryText(chat);
-  if (recent) blocks.push(`【最近剧情】\n${recent}`);
+  if (recent) push('最近剧情', `【最近剧情】\n${recent}`);
 
   if (blocks.length > 1) {
-    blocks.push('以上为当前上下文,只读参考;回答时不要复述这些块本身。');
+    push('说明', '以上为当前上下文,只读参考;回答时不要复述这些块本身。');
   }
-  return blocks.join('\n\n');
+  return { system: blocks.map(b => b.content).join('\n\n'), blocks };
 }
 
 /* ============ 纠正模式:上下文 ============ */
 
 export type CorrectionContext =
-  | { ok: true; system: string; floor: number }
+  | { ok: true; system: string; blocks: SystemBlock[]; floor: number }
   | { ok: false; error: string };
 
 async function currentMvuRulesText(): Promise<string> {
@@ -375,12 +386,15 @@ export async function buildCorrectionSystem(): Promise<CorrectionContext> {
   const currentCmd = typeof leaf?.delta?.mvuUpdate === 'string' ? leaf.delta.mvuUpdate.trim() : '';
   const rules = await currentMvuRulesText();
 
-  const blocks: string[] = [systemPromptFor('correct'), currentSettingsText(false)];
-  blocks.push(`【本楼正文】\n${clip(body, 12000) || '(空)'}`);
-  blocks.push(`【本轮之前的变量】\n${stateBefore ? JSON.stringify(stateBefore, null, 2) : '未读到'}`);
-  blocks.push(`【本楼现有命令】\n${currentCmd || '(无)'}`);
-  blocks.push(`【变量更新规则】\n${rules || '(未找到规则,请只按上面的要求输出)'}`);
-  return { ok: true, system: blocks.join('\n\n'), floor };
+  const blocks: SystemBlock[] = [
+    { title: '系统提示词', content: systemPromptFor('correct') },
+    { title: '当前设置', content: currentSettingsText(false) },
+    { title: '本楼正文', content: `【本楼正文】\n${clip(body, 12000) || '(空)'}` },
+    { title: '本轮之前的变量', content: `【本轮之前的变量】\n${stateBefore ? JSON.stringify(stateBefore, null, 2) : '未读到'}` },
+    { title: '本楼现有命令', content: `【本楼现有命令】\n${currentCmd || '(无)'}` },
+    { title: '变量更新规则', content: `【变量更新规则】\n${rules || '(未找到规则,请只按上面的要求输出)'}` },
+  ];
+  return { ok: true, system: blocks.map(b => b.content).join('\n\n'), blocks, floor };
 }
 
 /* ============ 初始化模式:上下文 ============ */
@@ -396,7 +410,7 @@ function existingConfigText(): string {
   return currentSettingsText(true);
 }
 
-export type InitContext = { ok: true; system: string } | { ok: false; error: string };
+export type InitContext = { ok: true; system: string; blocks: SystemBlock[] } | { ok: false; error: string };
 
 export async function buildInitSystem(worldbookFilter?: string[]): Promise<InitContext> {
   const dump = await readFullWorldbooks();
@@ -412,9 +426,11 @@ export async function buildInitSystem(worldbookFilter?: string[]): Promise<InitC
     filtered = true;
   }
   const macros = collectMacros(dump.entries);
-  const blocks: string[] = [systemPromptFor('init')];
-  blocks.push(`【世界书】\n${formatWorldbooksForPrompt(dump, { total, totalEnabled, filtered })}`);
-  blocks.push(existingConfigText());
+  const blocks: SystemBlock[] = [
+    { title: '系统提示词', content: systemPromptFor('init') },
+    { title: '世界书', content: `【世界书】\n${formatWorldbooksForPrompt(dump, { total, totalEnabled, filtered })}` },
+    { title: '当前设置', content: existingConfigText() },
+  ];
   if (macros.length) {
     const previews = expandMacrosForPrompt(macros);
     const lines = macros.map(m => {
@@ -422,9 +438,9 @@ export async function buildInitSystem(worldbookFilter?: string[]): Promise<InitC
       const hit = previews.find(p => p.macro === m);
       return hit ? `${m}\n  展开预览: ${hit.expanded}` : `${m}\n  展开预览: 无法展开(可能是变量宏或未注册的宏)`;
     });
-    blocks.push(`【世界书里出现的宏】\n${lines.join('\n')}`);
+    blocks.push({ title: '世界书里出现的宏', content: `【世界书里出现的宏】\n${lines.join('\n')}` });
   }
-  return { ok: true, system: blocks.join('\n\n') };
+  return { ok: true, system: blocks.map(b => b.content).join('\n\n'), blocks };
 }
 
 /* ============ 输出解析 ============ */

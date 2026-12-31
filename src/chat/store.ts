@@ -14,7 +14,7 @@ import type { JsonValue } from '@/memory/types';
 import { getContext } from '@/st/context';
 import { ttStoreGet, ttStoreSet } from '@/st/tauritavern';
 import { toast } from '@/st/toast';
-import { buildCorrectionSystem, buildFreeChatSystem, buildInitSystem, parseCorrectionResponse, parseInitOutput } from './prompts';
+import { buildCorrectionSystem, buildFreeChatSystem, buildInitSystem, parseCorrectionResponse, parseInitOutput, type SystemBlock } from './prompts';
 import { applySettingChanges, extractSettingsPatch, stripSettingsPatchForStreaming } from './settingsPatch';
 import type { ChatItem, ChatMode, InitVars, WorldbookEdit } from './types';
 import { applyWorldbookEdits, readFullWorldbooks, restoreWorldbookBackup, stripBaibaiTitlePrefix, worldbookEntryKey } from './worldbook';
@@ -68,6 +68,38 @@ export const chatState = reactive({
   streamingId: '',
   error: '',
 });
+
+/* ============ 上一轮发送给 AI 的全文(仅内存,不落盘;按会话记录最近一次请求) ============ */
+
+export interface LastSentBlock {
+  title: string;
+  content: string;
+}
+export interface LastSentMessage {
+  role: 'user' | 'assistant';
+  /** 展示用标签,如「第 2 轮用户」「第 2 轮模型 · 初始化结果摘要」 */
+  label: string;
+  /** 实际发给模型的消息正文(含【第 N 轮…】前缀) */
+  content: string;
+}
+export interface LastSentRequest {
+  at: number;
+  mode: ChatMode;
+  /** 系统提示词按模块拆分的原文(按发送顺序) */
+  blocks: LastSentBlock[];
+  /** 对话历史消息(按发送顺序) */
+  history: LastSentMessage[];
+}
+
+const lastSentBySession = new Map<string, LastSentRequest>();
+/** 变更信号:供界面 computed 依赖 */
+export const lastSentState = reactive({ rev: 0 });
+
+/** 取某会话(默认当前模式的活动会话)上一轮发送给 AI 的全文;没有则 null */
+export function getLastSentRequest(sessionId?: string): LastSentRequest | null {
+  const id = sessionId ?? activeSessionId(chatState.mode);
+  return id ? lastSentBySession.get(id) ?? null : null;
+}
 
 function currentChatId(): string {
   return getContext()?.getCurrentChatId?.() ?? 'default';
@@ -386,6 +418,7 @@ export async function deleteSession(mode: ChatMode, id: string): Promise<void> {
   const idx = chatState.sessions.findIndex(s => s.id === id && s.mode === mode);
   if (idx < 0) return;
   chatState.sessions.splice(idx, 1);
+  lastSentBySession.delete(id);
   if (chatState.active[mode] === id) {
     const rest = chatState.sessions.filter(s => s.mode === mode);
     chatState.active[mode] = rest.length ? rest[rest.length - 1].id : '';
@@ -413,8 +446,11 @@ export function stopChat(): void {
   abortCtrl = null;
 }
 
-async function buildSystemFor(mode: ChatMode, worldbookFilter?: string[]): Promise<{ system: string; floor?: number }> {
-  if (mode === 'free') return { system: await buildFreeChatSystem() };
+async function buildSystemFor(mode: ChatMode, worldbookFilter?: string[]): Promise<{ system: string; blocks: SystemBlock[]; floor?: number }> {
+  if (mode === 'free') {
+    const res = await buildFreeChatSystem();
+    return { system: res.system, blocks: res.blocks };
+  }
   if (mode === 'correct') {
     const res = await buildCorrectionSystem();
     if (!res.ok) throw new Error(res.error);
@@ -422,11 +458,11 @@ async function buildSystemFor(mode: ChatMode, worldbookFilter?: string[]): Promi
     const floor = res.floor;
     const leaf = (chat[floor]?.extra as { bbs_leaf?: unknown } | undefined)?.bbs_leaf;
     if (!leaf) throw new Error('最新楼还没有摘要,请先摘要后再纠正变量');
-    return { system: res.system, floor };
+    return { system: res.system, blocks: res.blocks, floor };
   }
   const res = await buildInitSystem(worldbookFilter);
   if (!res.ok) throw new Error(res.error);
-  return { system: res.system };
+  return { system: res.system, blocks: res.blocks };
 }
 
 async function callModel(
@@ -734,13 +770,16 @@ async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
   chatState.streamingId = placeholder.id;
 
   try {
-    const { system, floor } = await buildSystemFor(mode, session.worldbookFilter);
+    const { system, blocks: sysBlocks, floor } = await buildSystemFor(mode, session.worldbookFilter);
     const oldCommand = mode === 'correct' && typeof floor === 'number' ? currentLeafCommand(floor) : '';
     const history = items.slice(0, lastUserIdx + 1);
     const totalRounds = history.filter(m => m.role === 'user').length;
     const attachText = await buildSessionAttachmentText(session);
     const systemWithAttach = attachText ? `${system}\n\n${attachText}` : system;
+    const blocks: LastSentBlock[] = sysBlocks.map(b => ({ title: b.title, content: b.content }));
+    if (attachText) blocks.push({ title: '用户附加的完整资料', content: attachText });
     const messages: ChatMsg[] = [{ role: 'system', content: systemWithAttach }];
+    const sentHistory: LastSentMessage[] = [];
     let round = 0;
     for (let hi = 0; hi < history.length; hi++) {
       const m = history[hi];
@@ -749,13 +788,23 @@ async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
         const text = historyContentFor(m, { round, totalRounds });
         if (text) {
           let content = text;
+          let label = `第 ${round} 轮用户`;
           if (m.role === 'user') {
             content = `【第 ${round} 轮用户】\n${text}`;
-          } else if (!m.init) content = `【第 ${round} 轮模型】\n${text}`;
+          } else if (!m.init) {
+            content = `【第 ${round} 轮模型】\n${text}`;
+            label = `第 ${round} 轮模型`;
+          } else {
+            label = `第 ${round} 轮模型 · 初始化结果摘要`;
+          }
           messages.push({ role: m.role, content });
+          sentHistory.push({ role: m.role, label, content });
         }
       }
     }
+    // 记录本轮实际发送给 AI 的全文(供对话页「查看上一轮发送」):即使模型报错也能看到发了什么
+    lastSentBySession.set(session.id, { at: Date.now(), mode, blocks, history: sentHistory });
+    lastSentState.rev += 1;
 
     const result = await callModel(
       messages,

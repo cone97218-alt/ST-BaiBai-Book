@@ -289,7 +289,7 @@ describe('自由对话上下文:最近剧情跟随 keepRecent 且不截断', () 
     const prevKeep = apiSettings.keepRecent;
     try {
       apiSettings.keepRecent = 2; // 保留最近 2 条 AI 回复全文 → 从第 3 条(索引 2)开始
-      const sys = await buildFreeChatSystem();
+      const sys = (await buildFreeChatSystem()).system;
       expect(sys).toContain(longText); // 完整,不截断
       expect(sys).toContain('LATEST_AI_MARKER');
       expect(sys).toContain('MID_USER_MARKER');
@@ -298,7 +298,7 @@ describe('自由对话上下文:最近剧情跟随 keepRecent 且不截断', () 
       expect(sys).toContain('不要自己输出这类标记');
 
       apiSettings.keepRecent = 1; // 只保留最近 1 条 AI → 只剩最后一条
-      const sys1 = await buildFreeChatSystem();
+      const sys1 = (await buildFreeChatSystem()).system;
       expect(sys1).toContain('LATEST_AI_MARKER');
       expect(sys1).not.toContain('MID_USER_MARKER');
     } finally {

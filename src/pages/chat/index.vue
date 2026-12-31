@@ -31,7 +31,9 @@ import {
   editMessage,
   editWorldbookEdit,
   estimateRequestTokens,
+  getLastSentRequest,
   initChatStore,
+  lastSentState,
   newSession,
   activeSession,
   regenerate,
@@ -615,6 +617,46 @@ async function onDeleteSession(): Promise<void> {
     else toast('本对话没有需要撤回的修改', 'info');
   }
   await deleteSession(chatState.mode, id);
+}
+
+/* ============ 上一轮发送给 AI 的全文(按模块展示,只折叠内容、不折叠模块标题) ============ */
+const sentOpen = ref(false);
+/** 每个模块内容是否收起:key = 模块序号;缺省/ false = 展开 */
+const sentFolded = ref<Record<number, boolean>>({});
+const lastSent = computed(() => {
+  void lastSentState.rev;
+  return getLastSentRequest(activeSessionId(chatState.mode));
+});
+const sentSections = computed(() => {
+  const r = lastSent.value;
+  if (!r) return [] as { title: string; content: string }[];
+  return [
+    ...r.blocks.map(b => ({ title: b.title, content: b.content })),
+    ...r.history.map(m => ({
+      title: `${m.role === 'user' ? '对话历史 · 用户' : '对话历史 · 模型'}（${m.label}）`,
+      content: m.content,
+    })),
+  ];
+});
+const sentSummary = computed(() => {
+  const r = lastSent.value;
+  if (!r) return '';
+  const d = new Date(r.at);
+  const p = (n: number) => String(n).padStart(2, '0');
+  const modeLabel = MODES.find(m => m.id === r.mode)?.label ?? r.mode;
+  return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())} · ${modeLabel} · 系统模块 ${r.blocks.length} 个 · 历史消息 ${r.history.length} 条`;
+});
+function openSentViewer(): void {
+  sentFolded.value = {};
+  sentOpen.value = true;
+}
+function toggleSentFold(i: number): void {
+  sentFolded.value = { ...sentFolded.value, [i]: !sentFolded.value[i] };
+}
+function sentSetAll(folded: boolean): void {
+  const next: Record<number, boolean> = {};
+  for (let i = 0; i < sentSections.value.length; i++) next[i] = folded;
+  sentFolded.value = next;
 }
 
 /* ============ 上下文附件(输入框上方,统一当前资料 + 历史轮次完整块) ============ */
@@ -1327,6 +1369,15 @@ watch(
           <span>上下文{{ attachCount ? `：${attachCount} 项` : '' }}</span>
         </button>
         <span class="bbs-chat-foot-tokens" :title="tokenTitle">{{ tokenLabel }}</span>
+        <button
+          type="button"
+          class="bbs-chat-sent-btn"
+          title="查看上一轮发送给 AI 的全文"
+          aria-label="查看上一轮发送给 AI 的全文"
+          @click="openSentViewer"
+        >
+          <Icon name="eye" />
+        </button>
       </div>
       <div class="bbs-chat-foot-row">
         <textarea
@@ -1342,6 +1393,40 @@ watch(
         <button v-else type="button" class="bbs-chat-send" :disabled="!draft.trim()" title="发送" @click="onSend">发送</button>
       </div>
     </footer>
+
+    <ModalMask :open="sentOpen" @close="sentOpen = false">
+      <div class="bbs-modal bbs-sent-modal" role="dialog" aria-modal="true" aria-label="上一轮发送给 AI 的全文">
+        <header class="bbs-modal-head">
+          <span class="bbs-modal-title">上一轮发送给 AI 的全文</span>
+          <button class="bbs-item-act" type="button" title="关闭" @click="sentOpen = false"><Icon name="close" /></button>
+        </header>
+        <template v-if="lastSent">
+          <p class="bbs-modal-hint">{{ sentSummary }}</p>
+          <div class="bbs-sent-actions">
+            <button class="bbs-mini-btn" type="button" @click="sentSetAll(false)">全部展开内容</button>
+            <button class="bbs-mini-btn" type="button" @click="sentSetAll(true)">全部收起内容</button>
+          </div>
+          <div class="bbs-sent-body">
+            <section v-for="(sec, i) in sentSections" :key="i" class="bbs-sent-mod">
+              <header class="bbs-sent-mod-head" @click="toggleSentFold(i)">
+                <span class="bbs-sent-mod-name">{{ sec.title }}</span>
+                <span class="bbs-sent-mod-meta">{{ sec.content.length }} 字</span>
+                <button
+                  type="button"
+                  class="bbs-sent-fold"
+                  :title="sentFolded[i] ? '展开内容' : '收起内容'"
+                  @click.stop="toggleSentFold(i)"
+                >
+                  {{ sentFolded[i] ? '展开' : '收起' }}
+                </button>
+              </header>
+              <pre v-show="!sentFolded[i]" class="bbs-sent-content">{{ sec.content }}</pre>
+            </section>
+          </div>
+        </template>
+        <p v-else class="bbs-modal-hint">当前会话还没有向 AI 发送过请求。发送一次后,这里会显示那一轮实际发出去的完整内容。</p>
+      </div>
+    </ModalMask>
 
     <ModalMask :open="settingsOpen" @close="settingsOpen = false">
       <div class="bbs-modal bbs-chat-settings-modal" role="dialog" aria-modal="true" aria-label="对话设置">
@@ -2916,5 +3001,103 @@ watch(
     padding: 4px 8px 6px;
     gap: 2px;
   }
+}
+
+/* —— 上一轮发送给 AI 的全文 —— */
+.bbs-chat-sent-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--bbs-ink-muted);
+  cursor: pointer;
+}
+.bbs-chat-sent-btn:hover {
+  color: var(--bbs-accent);
+  background: var(--bbs-surface-2);
+}
+.bbs-sent-modal {
+  width: min(680px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+.bbs-sent-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  margin: 4px 0 6px;
+}
+.bbs-sent-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 2px;
+}
+.bbs-sent-mod {
+  flex: none;
+  border: 1px solid var(--bbs-line);
+  border-radius: var(--bbs-radius-sm);
+  background: var(--bbs-surface-2);
+  overflow: hidden;
+}
+.bbs-sent-mod-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  background: var(--bbs-surface);
+  border-bottom: 1px solid var(--bbs-line);
+  cursor: pointer;
+}
+.bbs-sent-mod-name {
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--bbs-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bbs-sent-mod-meta {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--bbs-ink-muted);
+  white-space: nowrap;
+}
+.bbs-sent-fold {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--bbs-line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--bbs-ink-muted);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.bbs-sent-fold:hover {
+  color: var(--bbs-accent);
+  border-color: var(--bbs-accent);
+}
+.bbs-sent-content {
+  margin: 0;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--bbs-ink);
 }
 </style>

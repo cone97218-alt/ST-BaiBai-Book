@@ -1092,3 +1092,12 @@
 - 自由对话默认提示词「最近剧情」条目同步注明「保留窗口内完整正文，不截断」。
 - 说明：对话页里非 JSON 的普通助手回复，历史中按 `historyContentFor()` 原样发完整正文（`item.content.trim()`，不截断、不摘要）；只有初始化结果走摘要、纠正结果走 `{说明, 变量命令}` JSON。
 - 测试：`chat/prompts.test.ts` 新增 1 例（keepRecent=2 时窗口内 4800 字正文完整保留、窗口外不出现、提示词含轮次标记说明；keepRecent=1 只剩最后一条）。全量 23 文件 337 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.37；已 commit 并 push 到 `main`。
+
+---
+
+## 87. 对话页「查看上一轮发送给 AI 的全文」（2027-01-01）
+
+- **结构化系统提示词**：`chat/prompts.ts` 新增 `SystemBlock { title, content }`；`buildFreeChatSystem` / `buildCorrectionSystem` / `buildInitSystem` 返回 `{ system, blocks }`（`system` 仍由各块 `join('\n\n')` 拼成，内容与原来完全一致）。模块：系统提示词、当前设置、角色卡、主角设定、世界书、当前状态、历史摘要、最近剧情、说明；纠正模式：系统提示词、当前设置、本楼正文、本轮之前的变量、本楼现有命令、变量更新规则；初始化模式：系统提示词、世界书、当前设置、世界书里出现的宏。
+- **记录每轮实际发送**（`chat/store.ts`）：新增 `LastSentRequest { at, mode, blocks, history }`、`getLastSentRequest(sessionId?)`、`lastSentState.rev` 变更信号；`generate()` 在调模型前把「系统提示词各模块原文（含附加的【用户附加的完整资料】块）+ 对话历史（每条实际 content，含【第 N 轮…】前缀与 label）」存进内存 `lastSentBySession`（不落盘）；`deleteSession` 同步清理。即使模型报错也能看到发了什么。
+- **界面**（`pages/chat/index.vue`）：输入区上方工具行右侧新增眼睛小图标按钮「查看上一轮发送给 AI 的全文」；弹窗按模块列出所有段落——**模块标题始终可见**（名称 + 字数 + 展开/收起按钮，点标题栏也可切换），只折叠模块**内容**（默认展开）；顶部显示时间/模式/模块数/历史条数，并提供「全部展开内容 / 全部收起内容」。当前会话没发过请求时给空态提示。
+- 测试：`chat/store.test.ts` 新增 1 例（发送后记录系统模块与第 1 轮用户消息原文、删除会话清理）；修正 `prompts.test.ts` 取 `.system`。全量 23 文件 338 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.38；已 commit 并 push 到 `main`。
