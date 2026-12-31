@@ -37,6 +37,7 @@ import {
   regenerate,
   sendMessage,
   sessionsForMode,
+  setChatMode,
   setItemCarry,
   setSessionWorldbookFilter,
   stopChat,
@@ -206,7 +207,7 @@ function startInit(): void {
 }
 function switchMode(mode: ChatMode): void {
   if (chatState.mode === mode) return;
-  chatState.mode = mode;
+  setChatMode(mode);
 }
 
 /* ============ 覆盖变量确认弹窗 ============ */
@@ -559,9 +560,9 @@ async function saveEditAndRegenerate(item: ChatItem): Promise<void> {
 }
 /* ============ 多会话 ============ */
 const deleteConfirmOpen = ref(false);
-const undoOnDelete = ref(false);
+const undoOnDelete = ref(true);
 function openDeleteConfirm(): void {
-  undoOnDelete.value = false;
+  undoOnDelete.value = true;
   deleteConfirmOpen.value = true;
 }
 function onNewSession(): void {
@@ -575,7 +576,7 @@ async function onDeleteSession(): Promise<void> {
   const id = activeId.value;
   const shouldUndo = undoOnDelete.value;
   deleteConfirmOpen.value = false;
-  undoOnDelete.value = false;
+  undoOnDelete.value = true;
   if (!id || chatState.sending) return;
   if (shouldUndo) {
     const res = await undoSessionChanges(chatState.mode, id);

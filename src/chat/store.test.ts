@@ -208,7 +208,7 @@ describe('historyContentFor(多轮对话历史)', () => {
   it('初始化结果默认发内容级摘要(不是整份 JSON),并带轮次标记', () => {
     const item = initItem();
     const text = historyContentFor(item, { round: 3, totalRounds: 3 });
-    expect(text).toContain('第 3 轮初始化结果摘要');
+    expect(text).toContain('第 3 轮模型 · 初始化结果摘要');
     expect(text).not.toContain('上一轮');
     expect(text).toContain('变量规则文本');
     expect(text).toContain('字段表(1 项)');
@@ -222,7 +222,7 @@ describe('historyContentFor(多轮对话历史)', () => {
   it('更早轮次用精简摘要并只标第几轮', () => {
     const item = initItem();
     const text = historyContentFor(item, { round: 2, totalRounds: 3 });
-    expect(text).toContain('第 2 轮初始化结果摘要');
+    expect(text).toContain('第 2 轮模型 · 初始化结果摘要');
     expect(text).not.toContain('上上轮');
     expect(text).not.toContain('上一轮');
     expect(text).toContain('字段表: 1 项(a)');

@@ -35,10 +35,31 @@ export interface ChatSession {
   worldbookFilter?: string[];
 }
 
+const MODE_STORAGE_KEY = 'bbs.chat.mode';
+
+function readSavedMode(): ChatMode {
+  try {
+    const v = localStorage.getItem(MODE_STORAGE_KEY);
+    if (v === 'free' || v === 'correct' || v === 'init') return v;
+  } catch {
+    /* ignore */
+  }
+  return 'free';
+}
+
+export function setChatMode(mode: ChatMode): void {
+  chatState.mode = mode;
+  try {
+    localStorage.setItem(MODE_STORAGE_KEY, mode);
+  } catch {
+    /* ignore */
+  }
+}
+
 export const chatState = reactive({
   chatId: '',
   loaded: false,
-  mode: 'free' as ChatMode,
+  mode: readSavedMode() as ChatMode,
   sessions: [] as ChatSession[],
   active: { free: '', correct: '', init: '' } as Record<ChatMode, string>,
   sending: false,
@@ -493,8 +514,8 @@ function clipText(text: string, max: number): string {
 }
 
 function roundLabelOf(round?: number, totalRounds?: number): { header: string; isLatest: boolean } {
-  if (!round || !totalRounds) return { header: '【初始化结果摘要】', isLatest: true };
-  return { header: `【第 ${round} 轮初始化结果摘要】`, isLatest: round === totalRounds };
+  if (!round || !totalRounds) return { header: '【模型 · 初始化结果摘要】', isLatest: true };
+  return { header: `【第 ${round} 轮模型 · 初始化结果摘要】`, isLatest: round === totalRounds };
 }
 
 /** 用户已执行的操作反馈:明确告诉模型它的建议/输出已经被执行 */
@@ -711,7 +732,9 @@ async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
       if (m.role === 'user' || m.role === 'assistant') {
         const text = historyContentFor(m, { round, totalRounds });
         if (text) {
-          const content = m.role === 'user' ? `【第 ${round} 轮用户】\n${text}` : text;
+          let content = text;
+          if (m.role === 'user') content = `【第 ${round} 轮用户】\n${text}`;
+          else if (!m.init) content = `【第 ${round} 轮模型】\n${text}`;
           messages.push({ role: m.role, content });
         }
       }
@@ -838,7 +861,10 @@ export async function estimateRequestTokens(
     .map(i => {
       if (i.role === 'user') estRound += 1;
       const t = historyContentFor(i, { round: estRound, totalRounds });
-      return { role: i.role, text: i.role === 'user' && t ? `【第 ${estRound} 轮用户】\n${t}` : t };
+      let text = t;
+      if (i.role === 'user' && t) text = `【第 ${estRound} 轮用户】\n${t}`;
+      else if (i.role === 'assistant' && !i.init && t) text = `【第 ${estRound} 轮模型】\n${t}`;
+      return { role: i.role, text };
     })
     .filter(i => i.text)
     .map(i => `${i.role === 'user' ? '用户' : '助手'}: ${i.text}`)
