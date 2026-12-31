@@ -5,7 +5,6 @@
  */
 import BbsSelect from '@/components/BbsSelect.vue';
 import BbsSwitch from '@/components/BbsSwitch.vue';
-import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import { apiSettings, MAIN_API_ASSIGNMENT, stApiState } from '@/api/settings';
@@ -40,6 +39,7 @@ import {
   setSessionWorldbookFilter,
   stopChat,
   switchSession,
+  undoSessionChanges,
   undoCorrection,
   undoInitRule,
   undoInitVars,
@@ -214,6 +214,7 @@ async function confirmApplyCorrection(): Promise<void> {
 /* ============ 编辑 / 删除 / 重生成 ============ */
 const worldbookConfirmItem = ref<ChatItem | null>(null);
 const worldbookConfirmEdits = computed(() => (worldbookConfirmItem.value ? selectedWbEdits(worldbookConfirmItem.value) : []));
+const worldbookConfirmDeletes = computed(() => worldbookConfirmEdits.value.filter(e => e.action === 'delete').length);
 const wbOriginals = ref<Record<string, { content: string; enabled: boolean }>>({});
 const wbSelected = reactive<Record<string, boolean>>({});
 
@@ -345,6 +346,8 @@ function appliedWbCount(item: ChatItem): number {
 }
 function isWbSelected(item: ChatItem, e: WorldbookEdit): boolean {
   if (isWbApplied(item, e)) return false;
+  // 「删除」默认不勾选:必须用户手动勾选才会真的删除条目,避免误删
+  if (e.action === 'delete') return wbSelected[wbKey(item, e)] === true;
   return wbSelected[wbKey(item, e)] !== false;
 }
 function toggleWb(item: ChatItem, e: WorldbookEdit, checked: boolean): void {
@@ -544,6 +547,11 @@ async function saveEditAndRegenerate(item: ChatItem): Promise<void> {
 }
 /* ============ 多会话 ============ */
 const deleteConfirmOpen = ref(false);
+const undoOnDelete = ref(false);
+function openDeleteConfirm(): void {
+  undoOnDelete.value = false;
+  deleteConfirmOpen.value = true;
+}
 function onNewSession(): void {
   void newSession(chatState.mode);
 }
@@ -552,9 +560,18 @@ function onSwitchSession(id: string): void {
   void switchSession(chatState.mode, id);
 }
 async function onDeleteSession(): Promise<void> {
+  const id = activeId.value;
+  const shouldUndo = undoOnDelete.value;
   deleteConfirmOpen.value = false;
-  if (!activeId.value || chatState.sending) return;
-  await deleteSession(chatState.mode, activeId.value);
+  undoOnDelete.value = false;
+  if (!id || chatState.sending) return;
+  if (shouldUndo) {
+    const res = await undoSessionChanges(chatState.mode, id);
+    if (res.undone > 0) toast(`已撤回本对话中的 ${res.undone} 处修改`, res.errors.length ? 'warning' : 'success');
+    else if (res.errors.length) toast(`部分修改撤回失败:${res.errors[0]}`, 'warning');
+    else toast('本对话没有需要撤回的修改', 'info');
+  }
+  await deleteSession(chatState.mode, id);
 }
 
 /* ============ 带入下一轮(初始化结果按块选择) ============ */
@@ -643,7 +660,7 @@ watch(
           class="bbs-chat-tool"
           title="删除当前会话"
           :disabled="chatState.sending || !activeId"
-          @click="deleteConfirmOpen = true"
+          @click="openDeleteConfirm"
         >
           <Icon name="trash" />
         </button>
@@ -1270,6 +1287,7 @@ watch(
           <button class="bbs-item-act" type="button" title="关闭" @click="closeWorldbookConfirm"><Icon name="close" /></button>
         </header>
         <p class="bbs-modal-hint">将写回以下 {{ worldbookConfirmEdits.length }} 条;原条目会先备份,标题会自动加【柏宝书】前缀,可撤回。</p>
+        <p v-if="worldbookConfirmDeletes" class="bbs-chat-del-warn">其中 {{ worldbookConfirmDeletes }} 条是「删除」:会从世界书里移除整条(不是禁用),撤回时才会补回。</p>
         <ul class="bbs-chat-wb-confirm-list">
           <li v-for="(e, i) in worldbookConfirmEdits" :key="i">
             <span class="bbs-chat-field-path">{{ e.world }} › {{ e.entry }}</span>
@@ -1285,16 +1303,28 @@ watch(
       </div>
     </ModalMask>
 
-    <ConfirmDialog
-      v-model:open="deleteConfirmOpen"
-      title="删除当前会话"
-      confirm-text="删除"
-      tone="danger"
-      confirm-icon="trash"
-      @confirm="onDeleteSession"
-    >
-      删除后这条会话的聊天记录不可恢复。
-    </ConfirmDialog>
+    <ModalMask :open="deleteConfirmOpen" @close="deleteConfirmOpen = false">
+      <div class="bbs-modal bbs-chat-confirm-modal" role="dialog" aria-modal="true" aria-label="删除当前会话">
+        <header class="bbs-modal-head">
+          <span class="bbs-modal-title">删除当前会话</span>
+          <button class="bbs-item-act" type="button" title="关闭" @click="deleteConfirmOpen = false"><Icon name="close" /></button>
+        </header>
+        <p class="bbs-modal-hint">删除后这条会话的聊天记录不可恢复。</p>
+        <label class="bbs-chat-del-undo">
+          <input v-model="undoOnDelete" type="checkbox" />
+          <span>
+            同时撤回本对话中的所有修改
+            <span class="bbs-chat-del-undo-sub">世界书写回、MVU 规则、自定义变量、纠正的变量命令、已应用的设置修改</span>
+          </span>
+        </label>
+        <footer class="bbs-modal-foot">
+          <button class="bbs-btn" type="button" @click="deleteConfirmOpen = false">取消</button>
+          <button class="bbs-btn bbs-btn-danger" type="button" @click="onDeleteSession">
+            <Icon name="trash" /> {{ undoOnDelete ? '删除并撤回修改' : '删除' }}
+          </button>
+        </footer>
+      </div>
+    </ModalMask>
   </section>
 </template>
 
@@ -2087,6 +2117,37 @@ watch(
   color: var(--bbs-accent);
   border-color: var(--bbs-accent);
   background: var(--bbs-accent-soft);
+}
+.bbs-chat-del-warn {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--bbs-danger);
+  border-radius: var(--bbs-radius-sm);
+  color: var(--bbs-danger);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.bbs-chat-del-undo {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--bbs-line);
+  border-radius: var(--bbs-radius-sm);
+  background: var(--bbs-surface-2);
+  font-size: 13px;
+  color: var(--bbs-ink);
+  cursor: pointer;
+}
+.bbs-chat-del-undo input[type='checkbox'] {
+  margin-top: 2px;
+}
+.bbs-chat-del-undo-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--bbs-ink-muted);
+  line-height: 1.5;
 }
 .bbs-chat-carry-hint {
   flex: none;

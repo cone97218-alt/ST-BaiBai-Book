@@ -262,6 +262,82 @@ export async function switchSession(mode: ChatMode, id: string): Promise<void> {
   await saveChatState();
 }
 
+/**
+ * 撤回某条会话里所有已应用的修改(世界书写回 / MVU 规则 / 自定义变量 / 纠正命令 / 设置修改)。
+ * 用于删除会话时勾选「同时撤回本对话中的所有修改」。
+ */
+export async function undoSessionChanges(
+  mode: ChatMode,
+  sessionId: string,
+): Promise<{ undone: number; errors: string[] }> {
+  const session = chatState.sessions.find(s => s.id === sessionId && s.mode === mode);
+  if (!session) return { undone: 0, errors: [] };
+  let undone = 0;
+  const errors: string[] = [];
+  for (const item of [...session.items]) {
+    // 初始化:MVU 规则
+    if (item.initApplied?.rule && item.initUndo && item.initUndo.rule !== undefined) {
+      setCurrentCharMvuRule(item.initUndo.rule);
+      item.initApplied = { ...item.initApplied, rule: false };
+      delete item.initUndo.rule;
+      undone += 1;
+    }
+    // 初始化:自定义变量模板
+    if (item.initApplied?.vars && item.initUndo?.vars) {
+      const undo = item.initUndo.vars;
+      replaceVarsTemplate(undo.tier, undo.template as { json: Record<string, JsonValue>; meaning: string; rule: string });
+      refreshInjection();
+      item.initApplied = { ...item.initApplied, vars: false };
+      delete item.initUndo.vars;
+      undone += 1;
+    }
+    // 初始化:世界书分批写回
+    if (item.initUndo) {
+      const batches = [...(item.initUndo.worldbookBatches ?? [])];
+      if (item.initUndo.worldbook) batches.unshift(item.initUndo.worldbook);
+      let restored = 0;
+      for (const batch of batches) {
+        if (!batch.backupId) continue;
+        const res = await restoreWorldbookBackup(batch.backupId, batch.entries);
+        restored += res.restored;
+        errors.push(...res.errors);
+      }
+      if (restored > 0) {
+        undone += restored;
+        delete item.worldbookApplied;
+        item.initApplied = { ...(item.initApplied ?? {}), worldbook: false };
+      }
+      delete item.initUndo.worldbookBatches;
+      delete item.initUndo.worldbook;
+    }
+    // 纠正变量覆盖
+    if (item.proposal?.applied) {
+      const res = await restoreMvuCommandForFloor(item.proposal.floor, item.proposal.oldCommand ?? '');
+      if (res.ok) {
+        item.proposal.applied = false;
+        undone += 1;
+      } else if (res.error) {
+        errors.push(res.error);
+      }
+    }
+    // 设置修改建议
+    if (item.settingsProposal?.applied && item.settingsProposal.undo?.length) {
+      const res = applySettingChanges(item.settingsProposal.undo.map(u => ({ key: u.key, value: u.value })));
+      if (res.applied.length) {
+        item.settingsProposal.applied = false;
+        delete item.settingsProposal.undo;
+        delete item.settingsProposal.appliedChanges;
+        refreshInjection();
+        undone += 1;
+      } else if (res.errors.length) {
+        errors.push(res.errors[0]);
+      }
+    }
+  }
+  await saveChatState();
+  return { undone, errors };
+}
+
 export async function deleteSession(mode: ChatMode, id: string): Promise<void> {
   if (chatState.sending) return;
   const idx = chatState.sessions.findIndex(s => s.id === id && s.mode === mode);

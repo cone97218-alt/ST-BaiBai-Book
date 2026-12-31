@@ -708,3 +708,12 @@
 
 - `.bbs-chat-list` 左右 padding 归零（桌面 `14px 0 10px`、移动端 `10px 0 8px`），用户/AI 气泡贴着左右边缘，不再有两侧空白；保留左右对齐、圆角与双色。
 - 版本 1.5.3；全量 21 文件 301 用例通过；`vite build` 成功并同步 `dist`。
+
+---
+
+## 53. 删除会话时可撤回本对话全部修改 + 删除条目防误删（2026-12-31）
+
+- **删除会话弹窗**(`chat/index.vue` 自绘弹窗替代原 ConfirmDialog):新增勾选项「同时撤回本对话中的所有修改」(默认不勾),说明列出范围:世界书写回、MVU 规则、自定义变量、纠正的变量命令、已应用的设置修改;确认后先执行撤回再删除会话。
+- **`chat/store.ts` 新增 `undoSessionChanges(mode, sessionId)`**:遍历会话内消息,依次撤回 initUndo.rule / initUndo.vars / initUndo.worldbook(batches) / proposal.applied / settingsProposal.applied,汇总 toast(已撤回 N 处修改 / 失败原因)。
+- **世界书「删除」防误删**:初始化结果里 action=delete 的条目默认不勾选,必须用户手动勾选才会真的删除;写回确认弹窗新增红色警告「其中 N 条是删除:会从世界书移除整条(不是禁用),撤回时才会补回」。
+- 全量 21 文件 301 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;未 commit/push。
