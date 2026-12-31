@@ -5,7 +5,9 @@ import BbsSelect from '@/components/BbsSelect.vue';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import { fetchModels, testChannel } from '@/api/client';
-import { apiSettings, newChannel, resolveVectorModel, sanitizeTagName, type ApiChannel, type Verbosity } from '@/api/settings';
+import { apiSettings, currentCharKey, currentCharMvuRule, getModuleRuleHere, getPromptModulesHere, isCustomVarsEnabledHere, isImmediateSummaryHere, isMvuTakeoverHere, newChannel, resolveVectorModel, sanitizeTagName, setCurrentCharMvuRule, setCustomVarsEnabledHere, setModuleRuleHere, setPromptModuleHere, type ApiChannel, type PromptModuleSettings, type Verbosity } from '@/api/settings';
+import { cardEngineLabel, collectMvuUpdateEntries, describeMvuBridge, detectMvuStorage, isCardEngineAvailable, isMvuBridgeAvailable } from '@/memory/mvuSync';
+import { memory } from '@/memory/store';
 import { getContext } from '@/st/context';
 import {
   JAILBREAK_PROMPT,
@@ -17,9 +19,12 @@ import {
   SUMMARY_PROMPT,
   MEMORY_BRIEFING_NOTE,
   MEMORY_BRIEFING_END,
+  isBuiltinSummaryPrompt,
   type PromptMacro,
 } from '@/memory/prompts';
-import { TIME_TAG_PROMPT } from '@/memory/timeTag';
+import { TIME_TAG_PROMPT, timeTagPrompt } from '@/memory/timeTag';
+import { buildHistoryInjectionText, buildStateInjectionText } from '@/memory/inject';
+import { PROMPT_MODULES, PROMPT_MODULE_IDS, moduleDefaultRules } from '@/memory/promptModules';
 import { clearVectorIndex, syncVectorIndex } from '@/memory/vector';
 import { resetVectorStoreProbe, vectorBackendKind } from '@/memory/vector/store';
 import { checkForUpdate, performUpdate, updateState } from '@/memory/update';
@@ -184,6 +189,7 @@ function removeChannel(id: string) {
   if (scope === 'api') {
     if (apiSettings.assignments.summary === id) apiSettings.assignments.summary = '';
     if (apiSettings.assignments.resummary === id) apiSettings.assignments.resummary = '';
+    if (apiSettings.assignments.chat === id) apiSettings.assignments.chat = '';
   }
 }
 
@@ -246,19 +252,69 @@ function closeModelMenuSoon() {
 
 /* —— 自定义提示词:列表(摘要/总结/破限/时间标签),点开在弹窗里编辑大文本 —— */
 type PromptKey = keyof typeof apiSettings.prompts;
+/** 提示词条目 key:普通条目存 prompts[key];'modMvu' 特殊,按角色卡存在 mvuRuleByChar 里 */
+type PromptEntryKey = PromptKey | 'modScenes' | 'modNpcs' | 'modItems' | 'modSituationPlans' | 'modMvu';
 interface PromptMeta {
-  key: PromptKey;
+  key: PromptEntryKey;
   label: string;
   hint: string;
   builtin: string;
   macros: PromptMacro[];
 }
+/** 摘要提示词模块(4 个独立开关,对应柏宝书页签;按角色卡保存,摘要本身始终开启)。开关标签只写短名,解释放 title 悬停 */
+const MODULE_SHORT_LABELS: Record<keyof PromptModuleSettings, string> = { scenes: '场景', npcs: '角色', items: '物品', situationPlans: '局势计划' };
+const MODULE_SWITCH_METAS = PROMPT_MODULE_IDS.map(id => ({ id, label: MODULE_SHORT_LABELS[id] ?? PROMPT_MODULES[id].label, hint: PROMPT_MODULES[id].hint }));
+/** 当前角色卡的模块开关(响应 apiSettings 变化) */
+const promptModulesHere = computed<PromptModuleSettings>(() => {
+  void apiSettings.promptModulesByChar;
+  return getPromptModulesHere();
+});
+function onPromptModuleToggle(id: keyof PromptModuleSettings, e: Event): void {
+  setPromptModuleHere(id, (e.target as HTMLInputElement).checked);
+}
+/** 当前角色卡是否启用自定义变量模块 */
+const customVarsHere = computed<boolean>(() => {
+  void apiSettings.customVarsByChar;
+  return isCustomVarsEnabledHere();
+});
+function onCustomVarsToggle(e: Event): void {
+  setCustomVarsEnabledHere((e.target as HTMLInputElement).checked);
+}
+
 const PROMPT_METAS: PromptMeta[] = [
   {
     key: 'summary',
     label: '摘要提示词',
     hint: '把单楼对话整理成结构化记忆(摘要正文 + 时间/地点/物品/计划)。',
     builtin: SUMMARY_PROMPT,
+    macros: SUMMARY_MACROS,
+  },
+  {
+    key: 'modScenes',
+    label: '模块·场景规则',
+    hint: '仅替换「场景」模块的规则段,按角色卡保存;留空用内置。输出字段、输入材料与开关仍由系统按模块管理。',
+    builtin: moduleDefaultRules('scenes'),
+    macros: SUMMARY_MACROS,
+  },
+  {
+    key: 'modNpcs',
+    label: '模块·角色规则',
+    hint: '仅替换「角色」模块的规则段,按角色卡保存;留空用内置。输出字段、输入材料与开关仍由系统按模块管理。',
+    builtin: moduleDefaultRules('npcs'),
+    macros: SUMMARY_MACROS,
+  },
+  {
+    key: 'modItems',
+    label: '模块·物品规则',
+    hint: '仅替换「物品」模块的规则段,按角色卡保存;留空用内置。输出字段、输入材料与开关仍由系统按模块管理。',
+    builtin: moduleDefaultRules('items'),
+    macros: SUMMARY_MACROS,
+  },
+  {
+    key: 'modSituationPlans',
+    label: '模块·局势计划规则',
+    hint: '仅替换「局势计划」模块的规则段,按角色卡保存;留空用内置。输出字段、输入材料与开关仍由系统按模块管理。',
+    builtin: moduleDefaultRules('situationPlans'),
     macros: SUMMARY_MACROS,
   },
   {
@@ -284,35 +340,35 @@ const PROMPT_METAS: PromptMeta[] = [
   },
   {
     key: 'timeTag',
-    label: '固定提示词(时间标签)',
+    label: '时间标签提示词',
     hint: '注入主对话,要求 AI 每条正文前后输出时间标签,作为剧情时间锚点(摘要与新剧情据此对齐,不再错乱)。需开启下方「正文时间标签」开关。留空用内置默认。',
     builtin: TIME_TAG_PROMPT,
     macros: [],
   },
   {
     key: 'briefingNote',
-    label: '注入前置提示(上文字)',
+    label: '注入前置说明',
     hint: '包裹在历史摘要、当前状态等记忆块最前方的系统说明。留空用内置默认；输入 <none> 则完全不发送。',
     builtin: MEMORY_BRIEFING_NOTE,
     macros: [],
   },
   {
     key: 'briefingEnd',
-    label: '注入后置提示(下文字)',
+    label: '注入后置说明',
     hint: '包裹在记忆块末尾的收尾提示词。用于引导 AI 自然续写而不要复述。留空用内置默认；输入 <none> 则完全不发送。',
     builtin: MEMORY_BRIEFING_END,
     macros: [],
   },
   {
     key: 'historyHeader',
-    label: '历史摘要标题(上文字)',
+    label: '历史摘要标题',
     hint: '历史摘要正文上方的标题文字。默认为 [历史剧情摘要]；留空用内置默认；输入 <none> 则完全不输出。',
     builtin: '[历史剧情摘要]',
     macros: [],
   },
   {
     key: 'stateHeader',
-    label: '当前状态标题(上文字)',
+    label: '当前状态标题',
     hint: '当前客观状态块正文上方的标题文字。默认为 [当前状态]；留空用内置默认；输入 <none> 则完全不输出。',
     builtin: '[当前状态]',
     macros: [],
@@ -361,20 +417,214 @@ const PROMPT_METAS: PromptMeta[] = [
   },
 ];
 
+/** 自定义提示词:按用途分两个页签(副 API 用 / 注入主对话用),不用一直往下滑 */
+type PromptTab = 'api' | 'inject';
+const PROMPT_TABS: { id: PromptTab; label: string }[] = [
+  { id: 'api', label: '副 API 提示词' },
+  { id: 'inject', label: '主对话注入提示词' },
+];
+const promptTab = ref<PromptTab>('api');
+
+const PROMPT_META_BY_KEY = new Map<PromptEntryKey, PromptMeta>(PROMPT_METAS.map(m => [m.key, m]));
+/** 模块规则条目 key → 模块 id */
+const MODULE_PROMPT_KEY_TO_ID: Record<string, string> = { modScenes: 'scenes', modNpcs: 'npcs', modItems: 'items', modSituationPlans: 'situationPlans' };
+/** 读/写提示词条目的当前值:模块规则与 MVU 规则按角色卡存,其余在 apiSettings.prompts */
+function promptValue(key: PromptEntryKey): string {
+  if (key === 'modMvu') return currentCharMvuRule();
+  const mid = MODULE_PROMPT_KEY_TO_ID[key];
+  if (mid) return getModuleRuleHere(mid);
+  return apiSettings.prompts[key as PromptKey];
+}
+function setPromptValue(key: PromptEntryKey, value: string): void {
+  if (key === 'modMvu') { setCurrentCharMvuRule(value); return; }
+  const mid = MODULE_PROMPT_KEY_TO_ID[key];
+  if (mid) { setModuleRuleHere(mid, value); return; }
+  apiSettings.prompts[key as PromptKey] = value;
+}
+function promptMetasOf(keys: PromptEntryKey[]): PromptMeta[] {
+  return keys.map(k => PROMPT_META_BY_KEY.get(k)).filter((m): m is PromptMeta => !!m);
+}
+/** 副 API 页签:摘要(含 4 个模块规则)、总结、二次总结、破限 */
+const API_PROMPT_KEYS: PromptEntryKey[] = ['summary', 'modScenes', 'modNpcs', 'modItems', 'modSituationPlans', 'resummary', 'resummary2', 'jailbreak'];
+
+/** 主对话注入页签:按真正注入到主对话的先后顺序排列;每条标题/包裹说明点开即可编辑 */
+const INJECT_BLOCKS: { title: string; sub: string; rows: { key: PromptEntryKey; label: string }[] }[] = [
+  {
+    title: '记忆块包裹说明',
+    sub: '两块共用',
+    rows: [
+      { key: 'briefingNote', label: '注入前置说明' },
+      { key: 'briefingEnd', label: '注入后置说明' },
+    ],
+  },
+  {
+    title: '历史摘要块',
+    sub: '较早的独立槽位',
+    rows: [{ key: 'historyHeader', label: '历史摘要标题' }],
+  },
+  {
+    title: '当前状态块',
+    sub: '最新 AI 楼之前',
+    rows: [
+      { key: 'stateHeader', label: '当前状态标题' },
+      { key: 'protagonistHeader', label: '主角状态标题' },
+      { key: 'npcsHeader', label: 'NPC 名册总标题' },
+      { key: 'mainNpcHeader', label: '主要角色组标题' },
+      { key: 'presentNpcHeader', label: '在场角色组标题' },
+      { key: 'nearbyNpcHeader', label: '同区域角色组标题' },
+      { key: 'absentNpcHeader', label: '不在场角色组标题' },
+    ],
+  },
+  {
+    title: '固定提示词',
+    sub: '时间标签 · 最新消息之后',
+    rows: [{ key: 'timeTag', label: '时间标签提示词' }],
+  },
+];
+
+function openPromptByKey(key: PromptEntryKey): void {
+  const meta = PROMPT_META_BY_KEY.get(key);
+  if (meta) openPrompt(meta);
+}
+
+/** 条目当前生效内容的一行预览(自定义优先,否则内置默认;过长截断) */
+function promptPreview(key: PromptEntryKey): string {
+  const custom = promptValue(key).trim();
+  const raw = (custom || PROMPT_META_BY_KEY.get(key)?.builtin || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return '';
+  return raw.length > 42 ? raw.slice(0, 42) + '…' : raw;
+}
+
+/** 「查看注入预览」:按实际注入内容实时拼出三块文本(卡片标题只是界面说明,不会注入) */
+const injectPreviewOpen = ref(false);
+const injectPreviewSections = computed(() => {
+  if (!injectPreviewOpen.value) return [];
+  const p = apiSettings.prompts;
+  // 显式读取全部注入相关字段,保证任一标题/包裹说明改动后预览即时刷新
+  void [p.briefingNote, p.briefingEnd, p.historyHeader, p.stateHeader, p.protagonistHeader, p.npcsHeader, p.mainNpcHeader, p.presentNpcHeader, p.nearbyNpcHeader, p.absentNpcHeader, p.timeTag].join('|');
+  const hist = buildHistoryInjectionText();
+  const state = buildStateInjectionText();
+  const tag = apiSettings.autoSummaryEnabled && apiSettings.timeTagEnabled ? timeTagPrompt() : '';
+  return [
+    { title: '历史摘要块', sub: '较早的独立槽位', text: hist || '（当前没有可注入的历史摘要：还没有摘要，或摘要都还在窗口内）' },
+    { title: '当前状态块', sub: '最新 AI 楼之前', text: state || '（当前没有可注入的当前状态：或开启了「仅注入剧情摘要」，或对应模块已关闭）' },
+    { title: '固定提示词', sub: '时间标签 · 最新消息之后', text: tag || '（未开启自动摘要，时间标签不注入）' },
+  ];
+});
+
 // 正在编辑的提示词;draft 是草稿,点「完成」才写回 apiSettings(取消则丢弃)。
 const editingPrompt = ref<PromptMeta | null>(null);
 const promptDraft = ref('');
+const helpOpen = ref(false);
+interface HelpReport {
+  customFullTemplate: boolean;
+  autoSummary: boolean;
+  modulesOn: string[];
+  varsConfigured: boolean;
+  mvuOn: boolean;
+  immediateOn: boolean;
+  mvuManual: boolean;
+  mvuEntries: { world: string; name: string }[];
+  mvuStorage: 'message' | 'chat' | 'none';
+  mvuAvailable: boolean;
+  cardEngine: boolean;
+  cardEngineLabel: string;
+  mvuDiag: { self: boolean; parent: boolean; top: boolean; tavernHelper: boolean };
+  summaryOnly: boolean;
+  injectionOn: string[];
+  showPlans: boolean;
+  wrapCustom: string;
+  timeTag: boolean;
+}
+const helpReport = ref<HelpReport | null>(null);
+const helpLoading = ref(false);
+const HELP_MODULE_LABELS: Record<keyof PromptModuleSettings, string> = { scenes: '场景', npcs: '角色', items: '物品', situationPlans: '局势计划' };
+function wrapState(v: string): string {
+  const t = (v ?? '').trim();
+  if (!t) return '';
+  if (t === '<none>') return '不发送';
+  return '已自定义';
+}
+/** 白话说明 = 当前状态报告:只讲「现在这张卡、这个聊天」实际开着什么、会做什么 */
+async function refreshHelp(): Promise<void> {
+  helpLoading.value = true;
+  try {
+    const mods = getPromptModulesHere();
+    const modulesOn = (Object.keys(HELP_MODULE_LABELS) as (keyof PromptModuleSettings)[]).filter(k => mods[k]).map(k => HELP_MODULE_LABELS[k]);
+    const inj = apiSettings.injection;
+    const so = apiSettings.summaryOnlyMode;
+    const injectionOn: string[] = [];
+    if (!so) {
+      if (inj.scenes && mods.scenes) injectionOn.push('场景信息');
+      if (inj.sceneFocus && mods.situationPlans) injectionOn.push('眼下局势');
+      if (inj.protagonist && mods.npcs) injectionOn.push('主角信息');
+      if (inj.lifeDetails && mods.npcs) injectionOn.push('生活档案');
+      if (inj.npcs && inj.scenes && mods.npcs) injectionOn.push('NPC 名册');
+      if (inj.npcAffinity && inj.npcs && mods.npcs) injectionOn.push('角色好感估计');
+      if (inj.items && inj.scenes && mods.items) injectionOn.push('物品信息');
+      if (inj.relativeTime) injectionOn.push('历史摘要相对时间');
+    }
+    const tiers = ['global', 'char', 'chat'] as const;
+    const varsConfiguredRaw = tiers.some(t => {
+      const tpl = memory.varTemplates?.[t];
+      return !!tpl && (Object.keys(tpl.json ?? {}).length > 0 || !!tpl.meaning?.trim() || !!tpl.rule?.trim());
+    });
+    const varsConfigured = varsConfiguredRaw && isCustomVarsEnabledHere();
+    const manual = currentCharMvuRule().trim();
+    let entries: { world: string; name: string }[] = [];
+    if (!manual) {
+      try {
+        entries = (await collectMvuUpdateEntries()).map(e => ({ world: e.world, name: e.name }));
+      } catch {
+        entries = [];
+      }
+    }
+    const wrapBits: string[] = [];
+    const wn = wrapState(apiSettings.prompts.briefingNote);
+    const we = wrapState(apiSettings.prompts.briefingEnd);
+    if (wn) wrapBits.push(`前置说明${wn}`);
+    if (we) wrapBits.push(`后置说明${we}`);
+    helpReport.value = {
+      customFullTemplate: !isBuiltinSummaryPrompt(),
+      autoSummary: apiSettings.autoSummaryEnabled,
+      modulesOn,
+      varsConfigured,
+      mvuOn: isMvuTakeoverHere(),
+      immediateOn: isImmediateSummaryHere(),
+      mvuManual: !!manual,
+      mvuEntries: entries,
+      mvuStorage: detectMvuStorage(),
+      mvuAvailable: isMvuBridgeAvailable(),
+      cardEngine: isCardEngineAvailable(),
+      cardEngineLabel: cardEngineLabel(),
+      mvuDiag: describeMvuBridge(),
+      summaryOnly: so,
+      injectionOn,
+      showPlans: mods.situationPlans,
+      wrapCustom: wrapBits.join('、'),
+      timeTag: apiSettings.autoSummaryEnabled && apiSettings.timeTagEnabled,
+    };
+  } catch {
+    helpReport.value = null;
+  } finally {
+    helpLoading.value = false;
+  }
+}
+async function openHelp(): Promise<void> {
+  helpOpen.value = true;
+  await refreshHelp();
+}
 const promptArea = ref<HTMLTextAreaElement | null>(null);
 
 // 该任务是否已自定义(非空即视为已覆盖内置)
-function isCustom(key: PromptKey): boolean {
-  return apiSettings.prompts[key].trim().length > 0;
+function isCustom(key: PromptEntryKey): boolean {
+  return promptValue(key).trim().length > 0;
 }
 
 function openPrompt(meta: PromptMeta) {
   editingPrompt.value = meta;
   // 已自定义→载入用户内容;未自定义→预填内置模板,方便直接在其上改
-  promptDraft.value = apiSettings.prompts[meta.key].trim() || meta.builtin;
+  promptDraft.value = promptValue(meta.key).trim() || meta.builtin;
 }
 function closePrompt() {
   editingPrompt.value = null;
@@ -385,7 +635,7 @@ function savePrompt() {
   if (!meta) return;
   // 草稿与内置完全一致→存空串(回落内置),避免把模板冗余存进设置、也便于显示「默认」
   const v = promptDraft.value.trim();
-  apiSettings.prompts[meta.key] = v === meta.builtin.trim() ? '' : promptDraft.value;
+  setPromptValue(meta.key, v === meta.builtin.trim() ? '' : promptDraft.value);
   closePrompt();
 }
 // 「恢复默认」:把草稿重置回内置模板(保存后即回落内置)
@@ -796,7 +1046,10 @@ function exportPublicApiDocument() {
   <section class="bbs-page">
     <!-- 标题行右端显示版本号;有更新时旁边出现「更新」按钮。 -->
     <div class="bbs-page-head">
-      <h2 class="bbs-title bbs-title-sub">设置</h2>
+      <div class="bbs-head-left">
+        <h2 class="bbs-title bbs-title-sub">设置</h2>
+        <button class="bbs-help-tag" type="button" title="用大白话说明每个功能在干嘛" @click="openHelp">白话说明</button>
+      </div>
       <div class="bbs-ver-row">
         <button
           class="bbs-ver"
@@ -981,6 +1234,10 @@ function exportPublicApiDocument() {
             <span class="bbs-field-label">总结使用</span>
             <BbsSelect v-model="apiSettings.assignments.resummary" :options="channelOptions" class="bbs-assign-select" aria-label="总结使用的渠道" />
           </div>
+          <div class="bbs-assign-row">
+            <span class="bbs-field-label">对话使用</span>
+            <BbsSelect v-model="apiSettings.assignments.chat" :options="channelOptions" class="bbs-assign-select" aria-label="对话使用的渠道" />
+          </div>
         </div>
         <p class="bbs-field-hint">推荐使用DeepSeek或豆包，不推荐Gemini，甲太厚</p>
 
@@ -1012,6 +1269,22 @@ function exportPublicApiDocument() {
           <input v-model="apiSettings.autoSummaryEnabled" type="checkbox" class="bbs-checkbox" />
         </label>
         <p class="bbs-field-hint">开启后自动摘要并隐藏旧楼,同时启用正文时间标签(剧情时间锚点)与积压拦截(漏摘时拦截发送、提示补摘)。</p>
+        <label class="bbs-switch-row">
+          <span class="bbs-field-label">正文时间标签提示词</span>
+          <input v-model="apiSettings.timeTagEnabled" type="checkbox" class="bbs-checkbox" :disabled="!apiSettings.autoSummaryEnabled" />
+        </label>
+        <p class="bbs-field-hint">让主模型在正文前后输出 &lt;bbs_start&gt;/&lt;bbs_end&gt; 时间标记,摘要靠它取时间;关掉后摘要自己推断时间,可能没那么准。</p>
+        <div class="bbs-prompt-modules">
+          <p class="bbs-field-hint">按角色卡保存,换卡互不影响。关闭的模块不发给副 API、不记录、不注入(摘要与自定义变量始终保留)。规则可在「自定义提示词」里单独编辑。</p>
+          <label v-for="m in MODULE_SWITCH_METAS" :key="m.id" class="bbs-switch-row" :title="m.hint">
+            <span class="bbs-field-label">{{ m.label }}</span>
+            <input type="checkbox" class="bbs-checkbox" :checked="promptModulesHere[m.id]" @change="onPromptModuleToggle(m.id, $event)" />
+          </label>
+          <label class="bbs-switch-row" title="自定义变量:配了模板才会出现;关掉后不放进副 API 提示词、不记录、不注入">
+            <span class="bbs-field-label">自定义变量</span>
+            <input type="checkbox" class="bbs-checkbox" :checked="customVarsHere" @change="onCustomVarsToggle" />
+          </label>
+        </div>
         <div class="bbs-num-row">
           <span class="bbs-field-label">字数档位</span>
           <BbsSelect v-model="apiSettings.verbosity" :options="VERBOSITY_OPTIONS" class="bbs-select-narrow" aria-label="字数档位" />
@@ -1066,127 +1339,85 @@ function exportPublicApiDocument() {
 
       <!-- 注入设置 -->
       <Collapsible title="注入设置" :open="false">
-        <p class="bbs-field-hint">选择哪些状态块注入主对话(生成正文的请求)。这些开关<strong>只影响主模型看到的内容</strong>:副 API 摘要始终能看到全量状态、照常记录,关闭某项不会导致重复记录。时间/地点、计划/悬念与自定义变量保持常驻,不在此处开关。</p>
+        <p class="bbs-field-hint">选择哪些状态块注入主对话(生成正文的请求)。这些开关只影响主模型看到的内容:副 API 摘要始终能看到全量状态、照常记录,关闭某项不会导致重复记录。</p>
 
+        <div class="bbs-inj-group-head">总开关</div>
         <label class="bbs-switch-row">
           <span class="bbs-field-label">仅注入剧情摘要</span>
           <input v-model="apiSettings.summaryOnlyMode" type="checkbox" class="bbs-checkbox" />
         </label>
-        <p class="bbs-field-hint">兼容角色卡自带的变量系统。开启后仍会分析、保存并在柏宝书内展示物品、角色、场景、计划和变量,但不再把当前状态注入主模型(下方各块开关也随之不生效),也不再向后续楼层正文写入物品/变量变动旁注。已有楼层中的旁注不会主动清理;场景页的「前往」功能不受影响。</p>
+        <p class="bbs-field-hint">兼容角色卡自带的变量系统:开启后照常分析保存、页面照常展示,但不再把当前状态注入主模型,下方各块开关随之不生效。</p>
 
+        <div class="bbs-inj-group-head">场景与局势</div>
         <label class="bbs-switch-row">
-          <span class="bbs-field-label">启用相对时间标签</span>
-          <input v-model="apiSettings.injection.relativeTime" type="checkbox" class="bbs-checkbox" />
+          <span class="bbs-field-label">场景信息</span>
+          <input v-model="apiSettings.injection.scenes" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode || !promptModulesHere.scenes" />
         </label>
-        <p class="bbs-field-hint">历史剧情摘要中的时间推断。开启后会在绝对时间前附加“昨天/前天/N天前/周几”等相对标签，便于日常细水长流剧情感知距离；<strong>若你的剧情经常发生跨天跳跃（Time Skip），建议关闭此项</strong>，此时将只提供固定的年月日与时刻，避免因基准时差误导 AI。</p>
-
-        <hr class="bbs-rule" />
+        <p class="bbs-field-hint">当前地点与祖先链 + 其他已知地点。<strong>NPC 名册与物品的在场/可达判定依赖场景树,关闭后这两项也不注入。</strong></p>
 
         <label class="bbs-switch-row">
           <span class="bbs-field-label">眼下局势</span>
-          <input v-model="apiSettings.injection.sceneFocus" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode" />
+          <input v-model="apiSettings.injection.sceneFocus" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode || !promptModulesHere.situationPlans" />
         </label>
-        <p class="bbs-field-hint">当前互动局势卡:局面、在场人、当前焦点、互动张力与即将发生之事,衔接当下场面。</p>
+        <p class="bbs-field-hint">当前互动局势卡:局面、在场人、当前焦点、互动张力与即将发生之事。</p>
 
-        <label class="bbs-switch-row">
-          <span class="bbs-field-label">生活档案</span>
-          <input v-model="apiSettings.injection.lifeDetails" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode" />
-        </label>
-        <p class="bbs-field-hint">控制主角及主要角色生活档案的注入。记录始终开启(AI 照常积累档案,可在角色页管理);关闭后只是不再发给主模型,重开即可恢复注入。</p>
-
+        <div class="bbs-inj-group-head">人物</div>
         <label class="bbs-switch-row">
           <span class="bbs-field-label">主角信息</span>
-          <input v-model="apiSettings.injection.protagonist" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode" />
+          <input v-model="apiSettings.injection.protagonist" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode || !promptModulesHere.npcs" />
         </label>
-        <p class="bbs-field-hint">主角当前状态。自包含,不依赖场景信息。可在下方勾选要注入的字段:</p>
+        <p class="bbs-field-hint">主角当前状态,自包含;可在下方勾选要注入的字段:</p>
         <div v-if="apiSettings.injection.protagonist && !apiSettings.summaryOnlyMode" class="bbs-field-pills">
-          <label class="bbs-pill-checkbox">
-            <input v-model="apiSettings.injection.protagonistFields.outfit" type="checkbox" />
-            <span>着装</span>
-          </label>
-          <label class="bbs-pill-checkbox">
-            <input v-model="apiSettings.injection.protagonistFields.condition" type="checkbox" />
-            <span>状态</span>
-          </label>
-          <label class="bbs-pill-checkbox">
-            <input v-model="apiSettings.injection.protagonistFields.appearance" type="checkbox" />
-            <span>外貌</span>
-          </label>
-          <label class="bbs-pill-checkbox">
-            <input v-model="apiSettings.injection.protagonistFields.identity" type="checkbox" />
-            <span>身份</span>
-          </label>
-          <label class="bbs-pill-checkbox">
-            <input v-model="apiSettings.injection.protagonistFields.gender" type="checkbox" />
-            <span>性别</span>
-          </label>
-          <label class="bbs-pill-checkbox">
-            <input v-model="apiSettings.injection.protagonistFields.age" type="checkbox" />
-            <span>年龄</span>
-          </label>
+          <label class="bbs-pill-checkbox"><input v-model="apiSettings.injection.protagonistFields.outfit" type="checkbox" /><span>着装</span></label>
+          <label class="bbs-pill-checkbox"><input v-model="apiSettings.injection.protagonistFields.condition" type="checkbox" /><span>状态</span></label>
+          <label class="bbs-pill-checkbox"><input v-model="apiSettings.injection.protagonistFields.appearance" type="checkbox" /><span>外貌</span></label>
+          <label class="bbs-pill-checkbox"><input v-model="apiSettings.injection.protagonistFields.identity" type="checkbox" /><span>身份</span></label>
+          <label class="bbs-pill-checkbox"><input v-model="apiSettings.injection.protagonistFields.gender" type="checkbox" /><span>性别</span></label>
+          <label class="bbs-pill-checkbox"><input v-model="apiSettings.injection.protagonistFields.age" type="checkbox" /><span>年龄</span></label>
         </div>
 
         <label class="bbs-switch-row">
-          <span class="bbs-field-label">场景信息</span>
-          <input v-model="apiSettings.injection.scenes" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode" />
+          <span class="bbs-field-label">生活档案</span>
+          <input v-model="apiSettings.injection.lifeDetails" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode || !promptModulesHere.npcs" />
         </label>
-        <p class="bbs-field-hint">当前地点与祖先链(详细)+ 其他已知地点(仅名称)。<strong>NPC 名册与物品信息的在场/可达判定都依赖场景树,关闭此项后这两项也随之不注入。</strong></p>
+        <p class="bbs-field-hint">主角及主要角色的生活小档案;记录始终开启,关闭只是不发给主模型。</p>
 
         <label class="bbs-switch-row">
           <span class="bbs-field-label">NPC 名册</span>
-          <input v-model="apiSettings.injection.npcs" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode || !apiSettings.injection.scenes" />
+          <input v-model="apiSettings.injection.npcs" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode || !apiSettings.injection.scenes || !promptModulesHere.npcs" />
         </label>
         <p class="bbs-field-hint">在场角色全量、同区域从简、不在场仅名与身份;依赖场景信息。可在下方勾选要注入的字段:</p>
         <div v-if="apiSettings.injection.npcs && apiSettings.injection.scenes && !apiSettings.summaryOnlyMode" class="bbs-field-pills">
-          <label class="bbs-pill-checkbox">
-            <input v-model="apiSettings.injection.npcFields.outfit" type="checkbox" />
-            <span>着装</span>
-          </label>
-          <label class="bbs-pill-checkbox">
-            <input v-model="apiSettings.injection.npcFields.condition" type="checkbox" />
-            <span>状态</span>
-          </label>
-          <label class="bbs-pill-checkbox">
-            <input v-model="apiSettings.injection.npcFields.location" type="checkbox" />
-            <span>所在/随行</span>
-          </label>
-          <label class="bbs-pill-checkbox">
-            <input v-model="apiSettings.injection.npcFields.personality" type="checkbox" />
-            <span>性格</span>
-          </label>
-          <label class="bbs-pill-checkbox">
-            <input v-model="apiSettings.injection.npcFields.desc" type="checkbox" />
-            <span>外貌描述</span>
-          </label>
-          <label class="bbs-pill-checkbox">
-            <input v-model="apiSettings.injection.npcFields.title" type="checkbox" />
-            <span>身份</span>
-          </label>
-          <label class="bbs-pill-checkbox">
-            <input v-model="apiSettings.injection.npcFields.relation" type="checkbox" />
-            <span>关系与人际</span>
-          </label>
-          <label class="bbs-pill-checkbox">
-            <input v-model="apiSettings.injection.npcFields.gender" type="checkbox" />
-            <span>性别</span>
-          </label>
-          <label class="bbs-pill-checkbox">
-            <input v-model="apiSettings.injection.npcFields.age" type="checkbox" />
-            <span>年龄</span>
-          </label>
+          <label class="bbs-pill-checkbox"><input v-model="apiSettings.injection.npcFields.outfit" type="checkbox" /><span>着装</span></label>
+          <label class="bbs-pill-checkbox"><input v-model="apiSettings.injection.npcFields.condition" type="checkbox" /><span>状态</span></label>
+          <label class="bbs-pill-checkbox"><input v-model="apiSettings.injection.npcFields.location" type="checkbox" /><span>所在/随行</span></label>
+          <label class="bbs-pill-checkbox"><input v-model="apiSettings.injection.npcFields.personality" type="checkbox" /><span>性格</span></label>
+          <label class="bbs-pill-checkbox"><input v-model="apiSettings.injection.npcFields.desc" type="checkbox" /><span>外貌描述</span></label>
+          <label class="bbs-pill-checkbox"><input v-model="apiSettings.injection.npcFields.title" type="checkbox" /><span>身份</span></label>
+          <label class="bbs-pill-checkbox"><input v-model="apiSettings.injection.npcFields.relation" type="checkbox" /><span>关系与人际</span></label>
+          <label class="bbs-pill-checkbox"><input v-model="apiSettings.injection.npcFields.gender" type="checkbox" /><span>性别</span></label>
+          <label class="bbs-pill-checkbox"><input v-model="apiSettings.injection.npcFields.age" type="checkbox" /><span>年龄</span></label>
         </div>
 
         <label class="bbs-switch-row">
           <span class="bbs-field-label">角色好感估计</span>
           <input v-model="apiSettings.injection.npcAffinity" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode || !apiSettings.injection.npcs" />
         </label>
-        <p class="bbs-field-hint">NPC 名册里的五档好感估计(内心好感/外在态度/说明)。记录与角色页展示始终开启;关闭后名册照发、只是不附带好感——适合角色卡自带好感系统、不想两套并行的场合。</p>
+        <p class="bbs-field-hint">NPC 名册里的五档好感估计;关闭后名册照发,只是不附带好感——适合角色卡自带好感系统的场合。</p>
 
+        <div class="bbs-inj-group-head">物品</div>
         <label class="bbs-switch-row">
           <span class="bbs-field-label">物品信息</span>
-          <input v-model="apiSettings.injection.items" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode || !apiSettings.injection.scenes" />
+          <input v-model="apiSettings.injection.items" type="checkbox" class="bbs-checkbox" :disabled="apiSettings.summaryOnlyMode || !apiSettings.injection.scenes || !promptModulesHere.items" />
         </label>
         <p class="bbs-field-hint">随身/可达物品发全量,他处寄存仅名与数量;依赖场景信息。</p>
+
+        <div class="bbs-inj-group-head">其他</div>
+        <label class="bbs-switch-row">
+          <span class="bbs-field-label">历史摘要相对时间</span>
+          <input v-model="apiSettings.injection.relativeTime" type="checkbox" class="bbs-checkbox" />
+        </label>
+        <p class="bbs-field-hint">在历史摘要时间前加“昨天/前天”等相对标签;常跨天跳跃时建议关闭。</p>
       </Collapsible>
 
       <!-- 排除角色 -->
@@ -1312,17 +1543,72 @@ function exportPublicApiDocument() {
 
       <!-- 自定义提示词 -->
       <Collapsible title="自定义提示词" :open="false">
-        <ul class="bbs-prompt-list">
-          <li v-for="m in PROMPT_METAS" :key="m.key" class="bbs-prompt-item">
-            <button class="bbs-prompt-open" type="button" @click="openPrompt(m)">
-              <span class="bbs-prompt-name">{{ m.label }}</span>
-              <span class="bbs-prompt-state" :class="{ 'is-custom': isCustom(m.key) }">
-                {{ isCustom(m.key) ? '已自定义' : '默认' }}
-              </span>
-              <Icon name="edit" class="bbs-prompt-edit" />
-            </button>
-          </li>
-        </ul>
+        <div class="bbs-prompt-tabs" role="tablist" aria-label="自定义提示词分类">
+          <button
+            v-for="t in PROMPT_TABS"
+            :key="t.id"
+            type="button"
+            role="tab"
+            class="bbs-prompt-tab"
+            :class="{ 'is-on': promptTab === t.id }"
+            :aria-selected="promptTab === t.id"
+            @click="promptTab = t.id"
+          >{{ t.label }}</button>
+        </div>
+
+        <!-- 副 API 提示词 -->
+        <div v-if="promptTab === 'api'" class="bbs-prompt-panel" role="tabpanel">
+          <p class="bbs-field-hint">摘要、总结时由副 API 使用。模块规则留空用内置,只替换该模块的规则段;输出字段、输入材料与开关仍由系统按模块管理。</p>
+          <ul class="bbs-prompt-list">
+            <li v-for="m in promptMetasOf(API_PROMPT_KEYS)" :key="m.key" class="bbs-prompt-item">
+              <button class="bbs-prompt-open" type="button" @click="openPrompt(m)">
+                <span class="bbs-prompt-name">{{ m.label }}</span>
+                <span class="bbs-prompt-state" :class="{ 'is-custom': isCustom(m.key) }">
+                  {{ isCustom(m.key) ? '已自定义' : '默认' }}
+                </span>
+                <Icon name="edit" class="bbs-prompt-edit" />
+              </button>
+            </li>
+          </ul>
+        </div>
+
+        <!-- 主对话注入提示词:按注入顺序排列 -->
+        <div v-else class="bbs-prompt-panel" role="tabpanel">
+          <p class="bbs-field-hint">按注入主对话的先后顺序排列;点条目可编辑,留空用默认,填 <code>&lt;none&gt;</code> 不输出。一般只需改前几条,标题文字不改也没关系。</p>
+          <div v-for="(blk, bi) in INJECT_BLOCKS" :key="blk.title" class="bbs-inject-block">
+            <div class="bbs-inject-block-head">
+              <span class="bbs-inject-block-title">{{ blk.title }}</span>
+              <span class="bbs-inject-block-sub">{{ blk.sub }}</span>
+            </div>
+            <ul class="bbs-prompt-list">
+              <li v-for="(row, ri) in blk.rows" :key="bi + '-' + ri" class="bbs-prompt-item">
+                <button class="bbs-prompt-open" type="button" @click="openPromptByKey(row.key)">
+                  <span class="bbs-inject-idx">{{ ri + 1 }}</span>
+                  <span class="bbs-prompt-name">{{ row.label }}</span>
+                  <span class="bbs-inject-sample">{{ promptPreview(row.key) }}</span>
+                  <span class="bbs-prompt-state" :class="{ 'is-custom': isCustom(row.key) }">
+                    {{ isCustom(row.key) ? '已自定义' : '默认' }}
+                  </span>
+                  <Icon name="edit" class="bbs-prompt-edit" />
+                </button>
+              </li>
+            </ul>
+          </div>
+          <button type="button" class="bbs-btn bbs-btn-sm bbs-inject-preview-btn" :aria-expanded="injectPreviewOpen" @click="injectPreviewOpen = !injectPreviewOpen">
+            <Icon :name="injectPreviewOpen ? 'eye-off' : 'eye'" />
+            <span>{{ injectPreviewOpen ? '收起注入预览' : '查看注入预览' }}</span>
+          </button>
+          <div v-if="injectPreviewOpen" class="bbs-inject-preview">
+            <p class="bbs-inject-preview-note">只有每张卡片里的文字会真正发给主模型；卡片标题只是说明，不会注入。三块分别注入在不同位置。</p>
+            <div v-for="sec in injectPreviewSections" :key="sec.title" class="bbs-inject-preview-card">
+              <div class="bbs-inject-preview-cap">
+                <span class="bbs-inject-preview-title">{{ sec.title }}</span>
+                <span class="bbs-inject-preview-sub">{{ sec.sub }}</span>
+              </div>
+              <pre class="bbs-inject-preview-body">{{ sec.text }}</pre>
+            </div>
+          </div>
+        </div>
       </Collapsible>
 
       <!-- 向量记忆 -->
@@ -2078,6 +2364,65 @@ function exportPublicApiDocument() {
       当前版本 v{{ updateState.current || '—' }},最新版本 v{{ updateState.latest }}。<br />
       现在更新吗?更新完成后会自动刷新页面生效。
     </ConfirmDialog>
+
+    <!-- ===== 白话说明:当前状态报告 ===== -->
+    <ModalMask :open="helpOpen" @close="helpOpen = false">
+      <div class="bbs-modal bbs-modal-wide bbs-help-modal" role="dialog" aria-modal="true" aria-label="白话说明">
+        <div class="bbs-modal-head">
+          <span class="bbs-modal-title">白话说明</span>
+          <button class="bbs-icon-btn" type="button" title="关闭" @click="helpOpen = false"><Icon name="close" /></button>
+        </div>
+        <div class="bbs-help-body">
+          <p class="bbs-help-lead">只讲现在这张卡、这个聊天实际在做什么。</p>
+          <div v-if="helpLoading && !helpReport" class="bbs-field-hint">读取中…</div>
+          <template v-else-if="helpReport">
+            <section>
+              <h3>副 API 现在会总结</h3>
+              <ul>
+                <li><b>摘要</b>:每楼剧情梗概{{ helpReport.timeTag ? ',并自动给正文加时间标签' : '' }}</li>
+                <li v-if="helpReport.modulesOn.length"><b>{{ helpReport.modulesOn.join('、') }}</b>:对应的状态会一起总结并记录</li>
+                <li v-if="helpReport.varsConfigured"><b>自定义变量</b>:按你配置的模板更新</li>
+                <li v-if="helpReport.mvuOn"><b>MVU 变量</b>:接管已开启,{{ helpReport.mvuManual ? '规则用你手动填写的内容' : `规则自动读取到 ${helpReport.mvuEntries.length} 条世界书条目` }}{{ helpReport.immediateOn ? ';立即摘要已开启' : '' }}</li>
+              </ul>
+              <p v-if="helpReport.customFullTemplate" class="bbs-help-warn">你改过整份「摘要提示词」,上面的模块开关对这份自定义模板不生效。</p>
+            </section>
+
+            <section>
+              <h3>主模型现在会看到</h3>
+              <template v-if="helpReport.summaryOnly">
+                <p>已开启「仅注入剧情摘要」,主模型只会看到:</p>
+                <ul>
+                  <li><b>历史摘要块</b>:有历史摘要时注入</li>
+                  <li v-if="helpReport.timeTag"><b>正文时间标签提示词</b>:要求 AI 在正文前后标出故事内时间</li>
+                </ul>
+              </template>
+              <ul v-else>
+                <li><b>历史摘要块</b>:有历史摘要时注入</li>
+                <li v-if="helpReport.injectionOn.length"><b>当前状态块</b>:{{ helpReport.injectionOn.join('、') }}</li>
+                <li><b>始终带上</b>:当前时间与地点{{ helpReport.showPlans ? '、未了结的计划与悬念' : '' }}{{ helpReport.varsConfigured ? '、自定义变量' : '' }}</li>
+                <li v-if="helpReport.timeTag"><b>正文时间标签提示词</b>:要求 AI 在正文前后标出故事内时间</li>
+              </ul>
+              <p v-if="helpReport.wrapCustom" class="bbs-help-tip">记忆块包裹说明:{{ helpReport.wrapCustom }}。</p>
+            </section>
+
+            <section>
+              <h3>MVU 现在的情况</h3>
+              <ul>
+                <li><b>接管 MVU 变量</b>:{{ helpReport.mvuOn ? '已开启' : '未开启' }};立即摘要:{{ helpReport.immediateOn ? '已开启' : '未开启' }}</li>
+                <li v-if="helpReport.mvuOn"><b>规则</b>:{{ helpReport.mvuManual ? '你手动填写的内容' : (helpReport.mvuEntries.length ? `自动读取 ${helpReport.mvuEntries.length} 条:${helpReport.mvuEntries.map(e => e.name).join('、')}` : '没读到 [mvu_update] 条目') }}</li>
+                <li v-if="helpReport.mvuOn && helpReport.cardEngine"><b>角色卡自带变量引擎{{ helpReport.cardEngineLabel ? '（' + helpReport.cardEngineLabel + '）' : '' }}</b>:已检测到。接管会把副 API 生成的 &lt;UpdateVariable&gt; 块写回该楼正文,由卡脚本自己结算变量并刷新状态栏。</li>
+                <li v-if="helpReport.mvuOn && !helpReport.mvuAvailable && !helpReport.cardEngine"><b>MVU 框架</b>:没检测到 window.Mvu,也没检测到角色卡自带变量引擎,接管暂时用不了;请确认 MVU 或卡脚本已启用。</li>
+                <li v-if="helpReport.mvuOn && !helpReport.mvuAvailable && !helpReport.cardEngine"><b>检测明细</b>:window.Mvu {{ helpReport.mvuDiag.self ? '有' : '无' }} / parent {{ helpReport.mvuDiag.parent ? '有' : '无' }} / top {{ helpReport.mvuDiag.top ? '有' : '无' }} / 酒馆助手变量接口 {{ helpReport.mvuDiag.tavernHelper ? '有' : '无' }}</li>
+                <li v-if="helpReport.mvuOn && helpReport.mvuStorage === 'chat'"><b>变量存储</b>:检测到聊天级变量,接管只支持消息级,请把 MVU 改成按消息存储。</li>
+              </ul>
+              <p v-if="helpReport.mvuOn" class="bbs-help-warn">提醒:请自己把卡里给主模型看的 [mvu_update] 世界书条目关掉。</p>
+            </section>
+          </template>
+          <div v-else class="bbs-field-hint">读取失败,请重试。</div>
+          <p class="bbs-help-tip">开场白只是规则说明、不想被摘要?在摘要页顶部点「开场白不摘要」按钮即可,标记随聊天记录保存。</p>
+        </div>
+      </div>
+    </ModalMask>
   </section>
 </template>
 
@@ -2119,6 +2464,81 @@ function exportPublicApiDocument() {
 }
 
 /* —— 标题行:左标题 + 右版本号(及更新按钮) —— */
+.bbs-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.bbs-help-tag {
+  padding: 2px 10px;
+  border: 1px solid var(--bbs-accent);
+  border-radius: var(--bbs-radius-pill, 999px);
+  background: transparent;
+  color: var(--bbs-accent);
+  font-family: var(--bbs-font-sans);
+  font-size: 0.78em;
+  line-height: 1.6;
+  cursor: pointer;
+  transition: background var(--bbs-dur) var(--bbs-ease), color var(--bbs-dur) var(--bbs-ease);
+}
+.bbs-help-tag:hover {
+  background: var(--bbs-accent);
+  color: var(--bbs-accent-ink);
+}
+.bbs-help-modal {
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+}
+.bbs-help-body {
+  overflow: auto;
+  padding-right: 4px;
+  font-size: 0.9em;
+  line-height: 1.65;
+}
+.bbs-help-lead {
+  margin: 0 0 10px;
+  font-size: 0.86em;
+  opacity: 0.7;
+}
+.bbs-help-warn {
+  color: var(--bbs-danger, #c33);
+  font-size: 0.9em;
+}
+.bbs-help-tip {
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--bbs-line);
+  font-size: 0.84em;
+  opacity: 0.65;
+}
+.bbs-help-body section {
+  margin: 0 0 14px;
+}
+.bbs-help-body h3 {
+  margin: 0 0 6px;
+  font-size: 1em;
+  font-weight: 600;
+}
+.bbs-help-body p {
+  margin: 0 0 6px;
+  opacity: 0.86;
+}
+.bbs-help-body ul,
+.bbs-help-body ol {
+  margin: 0 0 6px;
+  padding-left: 1.3em;
+}
+.bbs-help-body li {
+  margin: 2px 0;
+}
+.bbs-help-body code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--bbs-surface-2);
+  font-size: 0.92em;
+}
 .bbs-page-head {
   display: flex;
   align-items: baseline;
@@ -3104,6 +3524,136 @@ function exportPublicApiDocument() {
 }
 
 /* —— 自定义提示词列表 —— */
+.bbs-prompt-tabs {
+  display: flex;
+  gap: 6px;
+  margin: 4px 0 10px;
+  border-bottom: 1px solid var(--bbs-line);
+  padding-bottom: 8px;
+}
+.bbs-prompt-tab {
+  padding: 6px 14px;
+  border: 1px solid var(--bbs-line);
+  border-radius: var(--bbs-radius-pill, 999px);
+  background: var(--bbs-surface-2);
+  color: var(--bbs-ink);
+  font-family: var(--bbs-font-sans);
+  font-size: 0.9em;
+  cursor: pointer;
+  transition: background var(--bbs-dur) var(--bbs-ease), color var(--bbs-dur) var(--bbs-ease), border-color var(--bbs-dur) var(--bbs-ease);
+}
+.bbs-prompt-tab.is-on {
+  background: var(--bbs-accent);
+  border-color: var(--bbs-accent);
+  color: var(--bbs-accent-ink);
+}
+.bbs-inject-block {
+  margin: 0 0 12px;
+}
+.bbs-inject-block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.bbs-inject-block-title {
+  font-weight: 600;
+  font-size: 0.9em;
+}
+.bbs-inject-block-sub {
+  font-size: 0.78em;
+  opacity: 0.55;
+}
+.bbs-inject-idx {
+  flex: 0 0 auto;
+  min-width: 1.4em;
+  height: 1.4em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--bbs-surface);
+  border: 1px solid var(--bbs-line);
+  font-size: 0.78em;
+  opacity: 0.75;
+}
+.bbs-inject-sample {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.84em;
+  opacity: 0.6;
+}
+.bbs-inj-group-head {
+  margin: 14px 0 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--bbs-line);
+  font-size: 0.86em;
+  font-weight: 600;
+  opacity: 0.72;
+  letter-spacing: 0.02em;
+}
+.bbs-inj-group-head:first-of-type {
+  margin-top: 8px;
+}
+.bbs-inject-preview-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  border-radius: var(--bbs-radius-pill, 999px);
+  background: transparent;
+}
+.bbs-inject-preview-btn:hover {
+  background: var(--bbs-surface-2);
+}
+.bbs-inject-preview {
+  margin: 10px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bbs-inject-preview-note {
+  margin: 0;
+  font-size: 0.82em;
+  opacity: 0.6;
+}
+.bbs-inject-preview-card {
+  border: 1px solid var(--bbs-line);
+  border-radius: var(--bbs-radius);
+  background: var(--bbs-surface-2);
+  overflow: hidden;
+}
+.bbs-inject-preview-cap {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--bbs-line);
+  background: var(--bbs-surface);
+}
+.bbs-inject-preview-title {
+  font-weight: 600;
+  font-size: 0.86em;
+}
+.bbs-inject-preview-sub {
+  font-size: 0.78em;
+  opacity: 0.55;
+}
+.bbs-inject-preview-body {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--bbs-ink);
+  font-family: var(--bbs-font-sans);
+  font-size: 0.84em;
+  line-height: 1.6;
+}
 .bbs-prompt-list {
   list-style: none;
   margin: 0;

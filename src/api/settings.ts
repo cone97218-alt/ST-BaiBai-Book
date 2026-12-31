@@ -47,7 +47,7 @@ export interface ApiChannel {
   reasoningEffort: string;
 }
 
-export type TaskType = 'summary' | 'resummary';
+export type TaskType = 'summary' | 'resummary' | 'chat';
 
 /** 自定义提示词:空串表示沿用 prompts.ts 内置模板,非空则整体覆盖该任务的模板。 */
 export interface CustomPrompts {
@@ -80,6 +80,18 @@ export interface CustomPrompts {
   nearbyNpcHeader: string;
   /** 其他已知角色(不在场)组标题:默认为 其他已知角色(不在当前场景,简要名册):。留空用默认,填 <none> 则完全不输出。 */
   absentNpcHeader: string;
+}
+
+/** 摘要提示词模块开关(与 memory/promptModules.ts 的 PromptModules 同形;关闭的模块不发给副 API、不落盘、不注入) */
+export interface PromptModuleSettings {
+  /** 场景:位置(location/locationPath)+ 场景地点(scenes);关闭后角色/物品的 location 一并省略 */
+  scenes: boolean;
+  /** 角色:主角档案 + 伤势 + NPC 名册 + 好感与态度 + 生活小档案 */
+  npcs: boolean;
+  /** 物品:items */
+  items: boolean;
+  /** 局势计划:眼下局势(sceneFocus)+ 计划/悬念(plans) */
+  situationPlans: boolean;
 }
 
 /**
@@ -169,6 +181,8 @@ export interface UiPrefs {
   orbOpacity: number;
   /** 悬浮球基准尺寸(px,32–80,默认 48)。书签按比例放宽高,圆/方为等边边长。 */
   orbSize: number;
+  /** 变量页上次停留的页签:custom=自定义变量 / mvu=MVU 变量(跨界面返回仍保持) */
+  varsTab: string;
 }
 
 /** 字数详尽档位:detailed=详细(默认),concise=精简(摘要/总结/二次总结字数一并降低)。仅影响内置模板。 */
@@ -245,13 +259,35 @@ export interface ApiSettings {
   channels: ApiChannel[];
   /** 各任务指派的渠道 id */
   assignments: Record<TaskType, string>;
-  /** 自动摘要开关。开启即一并启用:自动隐藏、正文时间标签、积压拦截(不再各自独立开关)。 */
+  /** AI 对话三个模式的系统提示词覆盖(留空=用内置);按全局保存 */
+  chatPrompts: { free: string; correct: string; init: string };
+  /** 对话防剧透权限:开启时提示词带防剧透要求,初始化结果里的字段与改写内容默认折叠 */
+  chatSpoilerGuard: boolean;
+  /** 对话设置修改权限:开启时助手可以在对话里提出设置修改建议,确认后写回 */
+  chatAllowSettingsEdit: boolean;
+  /** 自动摘要开关。开启即一并启用:自动隐藏、积压拦截;正文时间标签默认随它开启,可用 timeTagEnabled 单独关闭。 */
   autoSummaryEnabled: boolean;
+  /** 是否向主对话注入「正文时间标签提示词」(让 AI 在正文前后标 <bbs_start>/<bbs_end>)。关掉后摘要改用无标签模式自行推断时间。 */
+  timeTagEnabled: boolean;
   /**
    * 仅摘要模式。继续分析、保存结构化状态,但不向主模型注入当前状态,
    * 也不再把物品/变量变动旁注写回正文。已有正文旁注不主动清理。
    */
   summaryOnlyMode: boolean;
+  /** 摘要提示词模块开关(按角色卡):4 个模块各自独立;摘要本身始终开启。某角色没配过时默认全开 */
+  promptModulesByChar: Record<string, PromptModuleSettings>;
+  /** 接管 MVU 变量(按角色卡):true=该卡由柏宝书副 API 按 [mvu_update] 规则更新 MVU 变量,换卡互不影响 */
+  mvuTakeoverByChar: Record<string, boolean>;
+  /** 立即摘要(按角色卡):该卡 AI 新回复落定就立刻摘要该楼;开启接管 MVU 时自动打开 */
+  immediateSummaryByChar: Record<string, boolean>;
+  /** MVU 变量规则手动覆盖(按角色卡):留空=自动读取该角色当前启用的世界书里带 [mvu_update] 的条目 */
+  mvuRuleByChar: Record<string, string>;
+  /** MVU 规则文本是否展开酒馆宏({{user}}/{{getvar::…}} 等);缺省/未记录=true,关掉存 false */
+  mvuExpandMacrosByChar: Record<string, boolean>;
+  /** 模块规则文本覆盖(按角色卡):{ scenes?, npcs?, items?, situationPlans? },留空=用内置片段 */
+  moduleRulesByChar: Record<string, Record<string, string>>;
+  /** 自定义变量开关(按角色卡):false=不把自定义变量放进副 API 提示词、不记录、不注入;默认开启(没配模板时本来就不出现) */
+  customVarsByChar: Record<string, boolean>;
   /** 注入设置:各状态块是否注入主模型(仅摘要模式开启时整组不生效) */
   injection: InjectionSections;
   /** 保留最近 N 条 AI 消息发全文(滑动窗口);更早的自动摘要并隐藏 */
@@ -370,6 +406,7 @@ function defaults(): ApiSettings {
       orbShape: 'bookmark',
       orbOpacity: 62,
       orbSize: 48,
+      varsTab: 'custom',
     },
     prompts: { summary: '', resummary: '', resummary2: '', jailbreak: '', timeTag: '', briefingNote: '', briefingEnd: '', historyHeader: '', stateHeader: '', protagonistHeader: '', npcsHeader: '', mainNpcHeader: '', presentNpcHeader: '', nearbyNpcHeader: '', absentNpcHeader: '' },
     verbosity: 'detailed',
@@ -392,9 +429,20 @@ function defaults(): ApiSettings {
       },
     },
     channels: [],
-    assignments: { summary: '', resummary: '' },
+    assignments: { summary: '', resummary: '', chat: '' },
+    chatPrompts: { free: '', correct: '', init: '' },
+    chatSpoilerGuard: true,
+    chatAllowSettingsEdit: false,
     autoSummaryEnabled: true,
+    timeTagEnabled: true,
     summaryOnlyMode: false,
+    promptModulesByChar: {},
+    mvuTakeoverByChar: {},
+    immediateSummaryByChar: {},
+    mvuRuleByChar: {},
+    mvuExpandMacrosByChar: {},
+    moduleRulesByChar: {},
+    customVarsByChar: {},
     injection: {
       sceneFocus: true,
       lifeDetails: true,
@@ -429,6 +477,22 @@ function defaults(): ApiSettings {
   };
 }
 
+function fnv1a(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return ('00000000' + h.toString(16)).slice(-8);
+}
+
+/** 拆分前旧版内置摘要提示词的指纹(FNV-1a):老用户曾点开保存默认文本时,升级后自动回落内置 */
+const LEGACY_SUMMARY_PROMPT_HASH = 'b38b5ffa';
+function isLegacyDefaultSummaryPrompt(text: string): boolean {
+  const t = (text ?? '').trim();
+  return !!t && fnv1a(t) === LEGACY_SUMMARY_PROMPT_HASH;
+}
+
 /** 把任意来源的原始对象并入默认值,容错缺字段/类型不符。 */
 function normalize(raw: unknown): ApiSettings {
   if (!raw || typeof raw !== 'object') return defaults();
@@ -436,6 +500,69 @@ function normalize(raw: unknown): ApiSettings {
   const merged = { ...d, ...(raw as Partial<ApiSettings>) };
   // prompts 是嵌套对象,展开合并不会补全缺字段,单独兜底(老数据没有 prompts 键时回退默认)
   merged.prompts = { ...d.prompts, ...((raw as Partial<ApiSettings>).prompts ?? {}) };
+  merged.assignments = { ...d.assignments, ...((raw as Partial<ApiSettings>).assignments ?? {}) };
+  merged.chatPrompts = { ...d.chatPrompts, ...((raw as Partial<ApiSettings>).chatPrompts ?? {}) };
+  // 拆分前旧版内置摘要提示词曾被保存成自定义文本的:自动回落内置,避免模块开关被当成「自定义整份模板」而失效
+  if (isLegacyDefaultSummaryPrompt(merged.prompts.summary)) merged.prompts.summary = '';
+  // MVU 接管/立即摘要/手动规则均按角色卡存:只保留有效值(老数据没有这些键时回退空对象)
+  const rawMvuTakeover = (raw as Partial<ApiSettings>).mvuTakeoverByChar;
+  const mvuTakeoverByChar: Record<string, boolean> = {};
+  if (rawMvuTakeover && typeof rawMvuTakeover === 'object') {
+    for (const [k, v] of Object.entries(rawMvuTakeover)) if (v === true) mvuTakeoverByChar[k] = true;
+  }
+  merged.mvuTakeoverByChar = mvuTakeoverByChar;
+  const rawImmediate = (raw as Partial<ApiSettings>).immediateSummaryByChar;
+  const immediateSummaryByChar: Record<string, boolean> = {};
+  if (rawImmediate && typeof rawImmediate === 'object') {
+    for (const [k, v] of Object.entries(rawImmediate)) if (v === true) immediateSummaryByChar[k] = true;
+  }
+  merged.immediateSummaryByChar = immediateSummaryByChar;
+  const rawMvuRule = (raw as Partial<ApiSettings>).mvuRuleByChar;
+  const mvuRuleByChar: Record<string, string> = {};
+  if (rawMvuRule && typeof rawMvuRule === 'object') {
+    for (const [k, v] of Object.entries(rawMvuRule)) if (typeof v === 'string' && v.trim()) mvuRuleByChar[k] = v;
+  }
+  merged.mvuRuleByChar = mvuRuleByChar;
+  const rawMacro = (raw as Partial<ApiSettings>).mvuExpandMacrosByChar;
+  const mvuExpandMacrosByChar: Record<string, boolean> = {};
+  if (rawMacro && typeof rawMacro === 'object') {
+    for (const [k, v] of Object.entries(rawMacro)) if (v === false) mvuExpandMacrosByChar[k] = false;
+  }
+  merged.mvuExpandMacrosByChar = mvuExpandMacrosByChar;
+  const rawModRules = (raw as Partial<ApiSettings>).moduleRulesByChar;
+  const moduleRulesByChar: Record<string, Record<string, string>> = {};
+  if (rawModRules && typeof rawModRules === 'object') {
+    for (const [k, v] of Object.entries(rawModRules)) {
+      if (!v || typeof v !== 'object') continue;
+      const inner: Record<string, string> = {};
+      for (const [mid, text] of Object.entries(v)) if (typeof text === 'string' && text.trim()) inner[mid] = text;
+      if (Object.keys(inner).length) moduleRulesByChar[k] = inner;
+    }
+  }
+  merged.moduleRulesByChar = moduleRulesByChar;
+  const rawCv = (raw as Partial<ApiSettings>).customVarsByChar;
+  const customVarsByChar: Record<string, boolean> = {};
+  if (rawCv && typeof rawCv === 'object') {
+    for (const [k, v] of Object.entries(rawCv)) if (typeof v === 'boolean') customVarsByChar[k] = v;
+  }
+  merged.customVarsByChar = customVarsByChar;
+  merged.timeTagEnabled = typeof merged.timeTagEnabled === 'boolean' ? merged.timeTagEnabled : true;
+  // 提示词模块开关按角色卡存:每个角色一份;字段缺失/类型不符回退 true(默认全开,行为不变)
+  const rawPm = (raw as Partial<ApiSettings>).promptModulesByChar;
+  const pmByChar: Record<string, PromptModuleSettings> = {};
+  if (rawPm && typeof rawPm === 'object') {
+    for (const [k, v] of Object.entries(rawPm)) {
+      if (!v || typeof v !== 'object') continue;
+      const o = v as Partial<PromptModuleSettings>;
+      pmByChar[k] = {
+        scenes: typeof o.scenes === 'boolean' ? o.scenes : true,
+        npcs: typeof o.npcs === 'boolean' ? o.npcs : true,
+        items: typeof o.items === 'boolean' ? o.items : true,
+        situationPlans: typeof o.situationPlans === 'boolean' ? o.situationPlans : true,
+      };
+    }
+  }
+  merged.promptModulesByChar = pmByChar;
   // ui 同为嵌套对象,逐字段兜底(老数据没有 ui 键时回退默认,值非字符串时丢弃)
   const ru = ((raw as Partial<ApiSettings>).ui ?? {}) as Partial<UiPrefs>;
   merged.ui = {
@@ -458,6 +585,7 @@ function normalize(raw: unknown): ApiSettings {
       typeof ru.orbSize === 'number' && Number.isFinite(ru.orbSize)
         ? Math.min(80, Math.max(32, Math.round(ru.orbSize)))
         : d.ui.orbSize,
+    varsTab: ru.varsTab === 'mvu' ? 'mvu' : 'custom',
   };
   // excludedChars 必须是字符串数组,旧值类型不符时回退空数组
   merged.excludedChars = Array.isArray(merged.excludedChars)
@@ -679,8 +807,19 @@ function applyInto(target: ApiSettings, src: ApiSettings): void {
   target.vector = src.vector;
   target.channels = src.channels;
   target.assignments = src.assignments;
+  target.chatPrompts = src.chatPrompts;
+  target.chatSpoilerGuard = src.chatSpoilerGuard;
+  target.chatAllowSettingsEdit = src.chatAllowSettingsEdit;
   target.autoSummaryEnabled = src.autoSummaryEnabled;
+  target.timeTagEnabled = src.timeTagEnabled;
   target.summaryOnlyMode = src.summaryOnlyMode;
+  target.promptModulesByChar = src.promptModulesByChar;
+  target.mvuTakeoverByChar = src.mvuTakeoverByChar;
+  target.immediateSummaryByChar = src.immediateSummaryByChar;
+  target.mvuRuleByChar = src.mvuRuleByChar;
+  target.mvuExpandMacrosByChar = src.mvuExpandMacrosByChar;
+  target.moduleRulesByChar = src.moduleRulesByChar;
+  target.customVarsByChar = src.customVarsByChar;
   target.injection = src.injection;
   target.keepRecent = src.keepRecent;
   target.excludedChars = src.excludedChars;
@@ -753,6 +892,9 @@ function applySharedChannels(store: SharedChannelsStore): void {
   }
   if (apiSettings.assignments.resummary && !ids.has(apiSettings.assignments.resummary)) {
     apiSettings.assignments.resummary = '';
+  }
+  if (apiSettings.assignments.chat && !ids.has(apiSettings.assignments.chat)) {
+    apiSettings.assignments.chat = '';
   }
 }
 
@@ -1034,6 +1176,109 @@ export function currentCharName(): string | null {
  * 当前角色的稳定键:avatar 文件名(唯一,重名卡也不冲突);取不到回退角色名。
  * 用于角色层变量定义的存储键(varsByChar[key])。群聊 / 未进入聊天返回 null(角色层此时不适用)。
  */
+/** 角色卡级设置 key(群聊/无角色时用空串兜底) */
+function charScopedKey(): string {
+  return currentCharKey() ?? '';
+}
+
+/** 当前角色卡是否开启「接管 MVU 变量」 */
+export function isMvuTakeoverHere(): boolean {
+  return apiSettings.mvuTakeoverByChar?.[charScopedKey()] === true;
+}
+export function setMvuTakeoverHere(on: boolean): void {
+  const key = charScopedKey();
+  const next = { ...(apiSettings.mvuTakeoverByChar ?? {}) };
+  if (on) next[key] = true;
+  else delete next[key];
+  apiSettings.mvuTakeoverByChar = next;
+}
+
+/** 当前角色卡是否开启「立即摘要」 */
+export function isImmediateSummaryHere(): boolean {
+  return apiSettings.immediateSummaryByChar?.[charScopedKey()] === true;
+}
+export function setImmediateSummaryHere(on: boolean): void {
+  const key = charScopedKey();
+  const next = { ...(apiSettings.immediateSummaryByChar ?? {}) };
+  if (on) next[key] = true;
+  else delete next[key];
+  apiSettings.immediateSummaryByChar = next;
+}
+
+/** 当前角色卡的摘要提示词模块开关(没配过=全开) */
+export function getPromptModulesHere(): PromptModuleSettings {
+  const o = apiSettings.promptModulesByChar?.[charScopedKey()];
+  return {
+    scenes: o?.scenes !== false,
+    npcs: o?.npcs !== false,
+    items: o?.items !== false,
+    situationPlans: o?.situationPlans !== false,
+  };
+}
+
+/** 改当前角色卡某个模块开关(全开时删除该角色的记录,保持默认) */
+export function setPromptModuleHere(id: keyof PromptModuleSettings, on: boolean): void {
+  const key = charScopedKey();
+  const next = { ...getPromptModulesHere(), [id]: on };
+  const all = { ...(apiSettings.promptModulesByChar ?? {}) };
+  if (next.scenes && next.npcs && next.items && next.situationPlans) delete all[key];
+  else all[key] = next;
+  apiSettings.promptModulesByChar = all;
+}
+
+/** 当前角色卡是否启用自定义变量模块(默认开启;未配置模板时本来就不会出现在提示词里) */
+export function isCustomVarsEnabledHere(): boolean {
+  return apiSettings.customVarsByChar?.[charScopedKey()] !== false;
+}
+export function setCustomVarsEnabledHere(on: boolean): void {
+  const key = charScopedKey();
+  const next = { ...(apiSettings.customVarsByChar ?? {}) };
+  if (on) delete next[key];
+  else next[key] = false;
+  apiSettings.customVarsByChar = next;
+}
+
+/** 当前角色卡某个摘要模块的规则文本覆盖(空串=用内置片段) */
+export function getModuleRuleHere(id: string): string {
+  return apiSettings.moduleRulesByChar?.[charScopedKey()]?.[id] ?? '';
+}
+export function setModuleRuleHere(id: string, text: string): void {
+  const key = charScopedKey();
+  const all = { ...(apiSettings.moduleRulesByChar ?? {}) };
+  const inner = { ...(all[key] ?? {}) };
+  if (text.trim()) inner[id] = text;
+  else delete inner[id];
+  if (Object.keys(inner).length) all[key] = inner;
+  else delete all[key];
+  apiSettings.moduleRulesByChar = all;
+}
+
+/** 当前角色卡的 MVU 规则是否展开酒馆宏(默认开启) */
+export function isMvuMacroExpandHere(): boolean {
+  return apiSettings.mvuExpandMacrosByChar?.[charScopedKey()] !== false;
+}
+export function setMvuMacroExpandHere(on: boolean): void {
+  const key = charScopedKey();
+  const next = { ...(apiSettings.mvuExpandMacrosByChar ?? {}) };
+  if (on) delete next[key];
+  else next[key] = false;
+  apiSettings.mvuExpandMacrosByChar = next;
+}
+
+/** 当前角色卡对应的 MVU 变量规则手动覆盖(空串=自动读该角色启用的世界书) */
+export function currentCharMvuRule(): string {
+  return apiSettings.mvuRuleByChar?.[charScopedKey()] ?? '';
+}
+
+/** 写入当前角色卡的 MVU 变量规则覆盖(空串=删除,回落自动读取) */
+export function setCurrentCharMvuRule(text: string): void {
+  const key = charScopedKey();
+  const next = { ...(apiSettings.mvuRuleByChar ?? {}) };
+  if (text.trim()) next[key] = text;
+  else delete next[key];
+  apiSettings.mvuRuleByChar = next;
+}
+
 export function currentCharKey(): string | null {
   const ctx = getContext();
   if (!ctx || ctx.groupId) return null; // 群聊无单一角色

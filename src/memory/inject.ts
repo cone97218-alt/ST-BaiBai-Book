@@ -10,7 +10,7 @@
  * 主模型因此仍能感知被隐藏的剧情。历史摘要放在聊天顶部附近,当前状态贴近最近对话。
  */
 
-import { apiSettings, engineActiveHere, type ProtagonistFieldSettings, type NpcFieldSettings } from '@/api/settings';
+import { getPromptModulesHere, apiSettings, engineActiveHere, isCustomVarsEnabledHere, type ProtagonistFieldSettings, type NpcFieldSettings } from '@/api/settings';
 import type { STMessage } from '@/st/context';
 import { getContext } from '@/st/context';
 import { buildSceneLocationIndex, classifyNpcPresence, findCurrentSceneId, getLeaf, itemReachableAtScene, leafValid } from './apply';
@@ -620,9 +620,15 @@ export function buildStateInjectionText(): string {
   // 副 API 摘要走 prompts.ts 自己的状态渲染,始终见全量、照常记录,不受这些开关影响。
   // 依赖:NPC 在场分档 / 物品可达判定都走场景树 → 场景不注入时 NPC/物品随之不注入。
   const inj = apiSettings.injection;
-  const scenesOn = inj.scenes;
-  const npcsOn = inj.npcs && scenesOn;
-  const itemsOn = inj.items && scenesOn;
+  // 提示词模块开关(设置页「摘要提示词模块」):关闭的模块不再产出新数据,旧数据也不再注入主模型
+  const mods = getPromptModulesHere();
+  const scenesOn = inj.scenes && mods.scenes !== false;
+  const npcsOn = inj.npcs && scenesOn && mods.npcs !== false;
+  const itemsOn = inj.items && scenesOn && mods.items !== false;
+  const focusOn = inj.sceneFocus && mods.situationPlans !== false;
+  const plansOn = mods.situationPlans !== false;
+  const lifeOn = inj.lifeDetails && mods.npcs !== false;
+  const protagonistOn = inj.protagonist && mods.npcs !== false;
 
   const st: string[] = [];
   if (memory.state.time) {
@@ -634,7 +640,7 @@ export function buildStateInjectionText(): string {
 
   // 互动局势卡:衔接当下场面。tension/将发生仅作隐性氛围约束,明确告知勿点破——防过度提及。
   const focus = memory.state.sceneFocus;
-  if (inj.sceneFocus && focus) {
+  if (focusOn && focus) {
     const bits: string[] = [`局面:${oneLine(focus.situation)}`];
     const who = focus.participants.map(oneLine).filter(Boolean).join('、');
     if (who) bits.push(`在场:${who}`);
@@ -646,7 +652,7 @@ export function buildStateInjectionText(): string {
 
   // 生活小档案:置顶常驻 + 关键词触发的时效/沉降层。「记住 ≠ 每回合必提」——没命中就不出现。
   // 记录始终开启(无开关);这里 injection.lifeDetails 只管「注入」。
-  if (inj.lifeDetails && memory.lifeDetails.length) {
+  if (lifeOn && memory.lifeDetails.length) {
     const picked = selectLifeDetailsForInjection(memory.lifeDetails, recentContextText(), memory.state.time, calculateRelativeDays);
     if (picked.length) {
       const lines = picked.map(d => `- ${oneLine(fmtLifeDetail(d, getContext()?.name1?.trim() || '主角'))}`);
@@ -655,7 +661,7 @@ export function buildStateInjectionText(): string {
   }
 
   // 主角状态自包含,不依赖场景树,独立开关。
-  if (inj.protagonist) {
+  if (protagonistOn) {
     const protagonistBlock = fmtProtagonistContext(memory.protagonist, getContext()?.name1 ?? '', memory.state.time, inj.protagonistFields);
     if (protagonistBlock) {
       const h = resolveBriefingPrompt(apiSettings.prompts.protagonistHeader, '[主角当前状态]');
@@ -686,15 +692,19 @@ export function buildStateInjectionText(): string {
     }
   }
 
-  const openPlans = memory.plans
-    .filter(p => p.status === 'open')
-    .map(p => ({ kind: p.kind, content: p.content, createdTime: p.createdTime, targetTime: p.targetTime }));
-  st.push(`未了结的计划/悬念:\n${fmtPlans(openPlans)}`);
+  const openPlans = plansOn
+    ? memory.plans
+        .filter(p => p.status === 'open')
+        .map(p => ({ kind: p.kind, content: p.content, createdTime: p.createdTime, targetTime: p.targetTime }))
+    : [];
+  if (plansOn) {
+    st.push(`未了结的计划/悬念:\n${fmtPlans(openPlans)}`);
 
-  // 近期已完成的计划/悬念:防 AI 把刚了结的当未完成又去推进。与副API摘要同口径,只差截止点
-  // (这里用全量 memory.plans;副API用 deriveMemory(chat, beforeIndex).plans)。
-  const recentResolved = selectRecentResolvedPlans(memory.plans, apiSettings.recentResolvedPlansCount);
-  if (recentResolved.length) st.push(`近期已了结(已结案,含了结方式/原因;勿当未完成再推进/重复记录):\n${fmtResolvedPlans(recentResolved)}`);
+    // 近期已完成的计划/悬念:防 AI 把刚了结的当未完成又去推进。与副API摘要同口径,只差截止点
+    // (这里用全量 memory.plans;副API用 deriveMemory(chat, beforeIndex).plans)。
+    const recentResolved = selectRecentResolvedPlans(memory.plans, apiSettings.recentResolvedPlansCount);
+    if (recentResolved.length) st.push(`近期已了结(已结案,含了结方式/原因;勿当未完成再推进/重复记录):\n${fmtResolvedPlans(recentResolved)}`);
+  }
 
   // 自定义变量:发当前状态 + 各字段「含义」给主模型(帮它理解并保持数值/设定连贯),明确框定为只读。
   // ⚠️ 绝不注入「变化规则」(rule)——那是给副API摘要用的「如何增删改」指令(含 set/assign 命令语法);
@@ -703,7 +713,7 @@ export function buildStateInjectionText(): string {
     .map(t => memory.varTemplates[t].meaning.trim())
     .filter(Boolean)
     .join('\n\n');
-  const hasVarState = Object.keys(memory.vars).length > 0;
+  const hasVarState = isCustomVarsEnabledHere() && Object.keys(memory.vars).length > 0;
   if (hasVarState) {
     let block = `自定义变量(当前状态,只读参考——严禁在正文里复述、罗列或输出这些变量/命令):\n${renderVarsState(memory.vars)}`;
     if (varMeaning) block += `\n变量含义(仅帮你理解上面的值,不要输出):\n${varMeaning}`;
@@ -712,8 +722,8 @@ export function buildStateInjectionText(): string {
 
   // 状态块在有任何有意义内容时才注入(物品/计划即使空也会有「(无)」占位,
   // 但只要存在摘要或时间/地点就值得带上整块)
-  const hasProtagonist = inj.protagonist && Object.values(memory.protagonist).some(value => !!oneLine(value));
-  const hasState = memory.state.time || memory.state.location || (inj.sceneFocus && memory.state.sceneFocus) || hasProtagonist || (itemsOn && memory.items.length) || (scenesOn && memory.scenes.length) || (npcsOn && memory.npcs.length) || openPlans.length || hasVarState || (inj.lifeDetails && memory.lifeDetails.length);
+  const hasProtagonist = protagonistOn && Object.values(memory.protagonist).some(value => !!oneLine(value));
+  const hasState = memory.state.time || memory.state.location || (focusOn && memory.state.sceneFocus) || hasProtagonist || (itemsOn && memory.items.length) || (scenesOn && memory.scenes.length) || (npcsOn && memory.npcs.length) || openPlans.length || hasVarState || (lifeOn && memory.lifeDetails.length);
   if (!hasState) return '';
   // 首尾私密简报框定,避免主模型把状态快照当成要复述/输出的模板(正文后跟吐一份状态)
   const header = resolveBriefingPrompt(apiSettings.prompts.stateHeader, '[当前状态]');
@@ -746,7 +756,7 @@ export function estimateInjectionTokenBreakdown(): { summary: number; other: num
     summary: estimateTextTokens([buildHistoryInjectionText()]),
     other: estimateTextTokens([
       buildStateInjectionText(),
-      apiSettings.autoSummaryEnabled ? timeTagPrompt() : '',
+      apiSettings.autoSummaryEnabled && apiSettings.timeTagEnabled ? timeTagPrompt() : '',
     ]),
   };
 }
@@ -767,7 +777,7 @@ export function refreshInjection(): void {
   fn(HISTORY_INJECT_KEY, buildHistoryInjectionText(), IN_CHAT, HISTORY_INJECT_DEPTH, false, ROLE_SYSTEM, null);
   fn(STATE_INJECT_KEY, buildStateInjectionText(), IN_CHAT, stateDepth, false, ROLE_SYSTEM, null);
   // 时间标签固定提示词:跟随自动摘要开关注入主对话,关闭时注入空串(等于清除)
-  fn(TIMETAG_INJECT_KEY, apiSettings.autoSummaryEnabled ? timeTagPrompt() : '', IN_CHAT, TIMETAG_INJECT_DEPTH, false, ROLE_SYSTEM, null);
+  fn(TIMETAG_INJECT_KEY, apiSettings.autoSummaryEnabled && apiSettings.timeTagEnabled ? timeTagPrompt() : '', IN_CHAT, TIMETAG_INJECT_DEPTH, false, ROLE_SYSTEM, null);
 }
 
 /** 清除注入(注入空串)。切到无记忆的聊天时由 refreshInjection 自动完成,此处供显式调用。 */

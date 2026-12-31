@@ -1,0 +1,184 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as context from '@/st/context';
+import type { STContext } from '@/st/context';
+import { chatState, deleteSession, loadChatState, newSession, saveChatState, switchSession } from './store';
+
+const memByChat: Record<string, Record<string, unknown>> = {};
+
+function setupTt(): void {
+  (globalThis as unknown as { window: Record<string, unknown> }).window = {
+    __TAURITAVERN__: {
+      ready: Promise.resolve(),
+      api: {
+        chat: {
+          current: {
+            handle: () => {
+              const id = context.getContext()?.getCurrentChatId?.() ?? 'default';
+              const bucket = (memByChat[id] ??= {});
+              return {
+                store: {
+                  getJson: async ({ key }: { key: string }) => bucket[key] ?? null,
+                  setJson: async ({ key, value }: { key: string; value: unknown }) => {
+                    bucket[key] = value;
+                  },
+                  deleteJson: async ({ key }: { key: string }) => {
+                    delete bucket[key];
+                  },
+                  listKeys: async () => Object.keys(bucket),
+                },
+              };
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+function setupCtx(chatId: string): void {
+  vi.spyOn(context, 'getContext').mockReturnValue({
+    chat: [],
+    chatMetadata: {},
+    getCurrentChatId: () => chatId,
+    saveMetadataDebounced: () => {},
+    saveChat: async () => {},
+  } as unknown as STContext);
+}
+
+beforeEach(() => {
+  for (const k of Object.keys(memByChat)) delete memByChat[k];
+  setupTt();
+  setupCtx('chat-1');
+  chatState.loaded = false;
+  chatState.chatId = '';
+  chatState.sessions = [];
+  chatState.active = { free: '', correct: '', init: '' };
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('对话记录持久化', () => {
+  it('保存后重新加载能读回历史,继续对话时可用', async () => {
+    chatState.chatId = 'chat-1';
+    chatState.loaded = true;
+    chatState.sessions = [
+      {
+        id: 's1',
+        mode: 'free',
+        title: '刚才问了什么',
+        items: [
+          { id: 'u1', role: 'user', content: '刚才问了什么', at: 1 },
+          { id: 'a1', role: 'assistant', content: '你问了设定', at: 2 },
+        ],
+        createdAt: 1,
+        updatedAt: 2,
+      },
+    ];
+    chatState.active.free = 's1';
+    await saveChatState();
+
+    chatState.sessions = [];
+    chatState.active = { free: '', correct: '', init: '' };
+    chatState.loaded = false;
+    await loadChatState(true);
+
+    expect(chatState.sessions).toHaveLength(1);
+    expect(chatState.sessions[0].items[0].content).toBe('刚才问了什么');
+    expect(chatState.sessions[0].items[1].content).toBe('你问了设定');
+    expect(chatState.active.free).toBe('s1');
+  });
+
+  it('换聊天后加载的是另一个聊天的记录,不串', async () => {
+    chatState.chatId = 'chat-1';
+    chatState.loaded = true;
+    chatState.sessions = [
+      {
+        id: 's1',
+        mode: 'free',
+        title: '聊天一',
+        items: [{ id: 'u1', role: 'user', content: '聊天一', at: 1 }],
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    chatState.active.free = 's1';
+    await saveChatState();
+
+    setupCtx('chat-2');
+    await loadChatState(true);
+    expect(chatState.chatId).toBe('chat-2');
+    expect(chatState.sessions).toEqual([]);
+  });
+
+  it('旧初始化结果缺少新字段时自动补齐,避免渲染报错', async () => {
+    memByChat['chat-1'] = {
+      threads: {
+        version: 2,
+        sessions: [
+          {
+            id: 's1',
+            mode: 'init',
+            title: '旧初始化',
+            items: [
+              { id: 'a1', role: 'assistant', content: '完成', at: 1, init: { rule: 'r', vars: null, fields: [], overlaps: [], note: 'n' } },
+            ],
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+        active: { free: '', correct: '', init: 's1' },
+      },
+    };
+    await loadChatState(true);
+    expect(chatState.sessions[0].items[0].init?.worldbookEdits).toEqual([]);
+    expect(chatState.sessions[0].items[0].init?.fields).toEqual([]);
+  });
+
+  it('旧版线程数据能迁移成会话', async () => {
+    memByChat['chat-1'] = {
+      threads: {
+        version: 1,
+        free: [{ id: 'u1', role: 'user', content: '旧对话', at: 1 }],
+        correct: [],
+        init: [],
+      },
+    };
+    await loadChatState(true);
+    expect(chatState.sessions).toHaveLength(1);
+    expect(chatState.sessions[0].mode).toBe('free');
+    expect(chatState.sessions[0].title).toBe('旧对话');
+    expect(chatState.active.free).toBe(chatState.sessions[0].id);
+  });
+});
+
+describe('多会话操作', () => {
+  it('新建、切换、删除会话', async () => {
+    chatState.chatId = 'chat-1';
+    chatState.loaded = true;
+    chatState.sessions = [
+      {
+        id: 's1',
+        mode: 'free',
+        title: '会话一',
+        items: [{ id: 'u1', role: 'user', content: '会话一', at: 1 }],
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    chatState.active.free = 's1';
+
+    await newSession('free');
+    expect(chatState.sessions.filter(s => s.mode === 'free')).toHaveLength(2);
+    const newId = chatState.active.free;
+    expect(newId).not.toBe('s1');
+
+    await switchSession('free', 's1');
+    expect(chatState.active.free).toBe('s1');
+
+    await deleteSession('free', 's1');
+    expect(chatState.sessions.filter(s => s.mode === 'free')).toHaveLength(1);
+    expect(chatState.active.free).toBe(newId);
+  });
+});

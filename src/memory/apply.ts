@@ -9,6 +9,7 @@ import { readItemsTagText, writeItemLogTag, writeVarLogTag } from './timeTag';
 import { scheduleVectorIndex } from './vector';
 import { invalidateRecallCache } from './vector/cache';
 import { applyConditionPatch, hasConditionPatchContent } from './conditionPatch';
+import { clearMvuManualFlag, recomputeMvuFrom } from './mvuSync';
 import { createEmptyMemory } from './types';
 import type { BaibaiMemory, ConditionPatch, ConditionPatchOp, ItemDelta, ItemLogEntry, JsonValue, LeafExtra, LifeDetailAdd, LifeDetailUpdate, MemLifeDetail, MemNpc, MemPlan, MemScene, MemSummary, NpcAffinity, NpcDelta, NpcPresence, PlanResolveItem, PlanUpdateItem, ProtagonistDelta, SceneDelta, SceneFocus, SceneOp, SceneReparent, StoredDelta, SummaryDelta, VarOp, VarTemplate, VarTier } from './types';
 
@@ -1809,6 +1810,8 @@ export function finalizeDelta(delta: SummaryDelta, openPlansOrdered: { id: strin
     const ops = finalizeVarOps(delta.vars);
     if (ops.length) out.varOps = ops;
   }
+  // MVU 接管:原样保留本楼的 MVU 命令文本,供写回与回退/重算按楼重放
+  if (typeof delta.mvu_update === 'string' && delta.mvu_update.trim()) out.mvuUpdate = delta.mvu_update.trim();
   return out;
 }
 
@@ -2243,11 +2246,13 @@ export function deleteLeafAt(index: number): boolean {
   const chat = getContext()?.chat;
   if (!chat || !chat[index]?.extra?.bbs_leaf) return false;
   delete (chat[index].extra as Record<string, unknown>).bbs_leaf;
+  clearMvuManualFlag(index); // 删叶回退:手动改值标记一并清掉
   recomputeDerived();
   pruneBrokenComps();
   scheduleLeafFlush();
   invalidateRecallCache(); // 叶子没了 → 召回不该再命中含它的旧结果
   scheduleVectorIndex(); // 叶子没了 → 对账删掉它的向量,免得被继续召回
+  void recomputeMvuFrom(index); // MVU 接管:该楼命令随叶子消失,从该楼起重放回退
   return true;
 }
 
@@ -2308,10 +2313,12 @@ export function editLeafFull(
   // 编辑改了 delta → 同步重写该楼正文的 <bbs_items>/<bbs_vars> 旁注(否则旁注停留在上次摘要的旧值),
   // 与 applyLeafForFloor 落叶时同口径:物品净变动以「本楼之前状态」为基准算 from→to,变量直接渲染命令。
   rewriteFloorTags(chat, index, delta);
+  clearMvuManualFlag(index); // 叶子 delta 被改写:让新的 mvuUpdate 重新生效
   recomputeDerived();
   scheduleLeafFlush();
   invalidateRecallCache(); // 摘要正文/时间变了 → 失效旧召回
   scheduleVectorIndex(); // 正文变了 → docHash 变,防抖重 embed
+  void recomputeMvuFrom(index); // MVU 接管:叶子 delta 被改写,从该楼起重放
   return true;
 }
 
@@ -2448,11 +2455,14 @@ export function deleteSummarySubtrees(rootIds: string[]): DeleteSummarySubtreesR
 
   const chat = getContext()?.chat;
   let leaves = 0;
+  let firstDeletedFloor = -1;
   if (chat && leafIds.size) {
-    for (const message of chat) {
-      const leaf = getLeaf(message);
+    for (let i = 0; i < chat.length; i++) {
+      const leaf = getLeaf(chat[i]);
       if (!leaf || !leafIds.has(leaf.id)) continue;
-      delete (message.extra as Record<string, unknown>).bbs_leaf;
+      delete (chat[i].extra as Record<string, unknown>).bbs_leaf;
+      clearMvuManualFlag(i); // 批量删叶:手动改值标记一并清掉
+      if (firstDeletedFloor < 0) firstDeletedFloor = i;
       leaves++;
     }
   }
@@ -2470,6 +2480,7 @@ export function deleteSummarySubtrees(rootIds: string[]): DeleteSummarySubtreesR
   if (leaves > 0) scheduleLeafFlush();
   if (leaves > 0) invalidateRecallCache(); // 叶子被删 → 失效召回缓存
   if (leaves > 0) scheduleVectorIndex();
+  if (firstDeletedFloor >= 0) void recomputeMvuFrom(firstDeletedFloor); // MVU 接管:批量删叶后重放回退
   return { leaves, summaries, imported };
 }
 

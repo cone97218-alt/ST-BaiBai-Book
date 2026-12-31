@@ -56,10 +56,17 @@ function onNavClick(id: string) {
 /* —— 顶部:胶囊分段,横排图标+字 —— */
 .bbs-nav.is-top {
   gap: 4px;
-  padding: 10px 14px;
+  padding: 10px 10px;
   border-bottom: 1px solid var(--bbs-line);
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.bbs-nav.is-top::-webkit-scrollbar {
+  display: none;
 }
 .bbs-nav.is-top .bbs-nav-item {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -92,13 +99,15 @@ function onNavClick(id: string) {
 .bbs-nav.is-top.is-narrow {
   justify-content: space-around;
   gap: 0;
-  padding: 6px 6px;
+  padding: 5px 4px;
+  overflow: hidden;
 }
 .bbs-nav.is-top.is-narrow .bbs-nav-item {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
   justify-content: center;
   gap: 0;
-  padding: 10px 0;
+  padding: 9px 0;
   border-radius: 0;
   background: transparent;
   color: var(--bbs-ink-muted);
@@ -112,7 +121,7 @@ function onNavClick(id: string) {
   color: var(--bbs-accent);
 }
 .bbs-nav.is-top.is-narrow .bbs-nav-icon {
-  font-size: 23px;
+  font-size: 21px;
 }
 
 /* —— 底部:仅图标,等分,触达区大 —— */
@@ -127,8 +136,9 @@ function onNavClick(id: string) {
   display: flex;
   align-items: center;
   justify-content: center;
-  flex: 1;
-  padding: 10px 0;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 9px 0;
   border: 0;
   background: transparent;
   color: var(--bbs-ink-muted);
@@ -136,7 +146,7 @@ function onNavClick(id: string) {
   transition: color var(--bbs-dur) var(--bbs-ease);
 }
 .bbs-nav.is-bottom .bbs-nav-icon {
-  font-size: 23px;
+  font-size: 21px;
 }
 .bbs-nav.is-bottom .bbs-nav-item.is-active {
   color: var(--bbs-accent);

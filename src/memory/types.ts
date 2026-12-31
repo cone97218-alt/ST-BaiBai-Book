@@ -691,6 +691,8 @@ export interface SummaryDelta {
    *  - { "op":"remove", "path":"势力", "key":"暗影会" }
    */
   vars?: VarOp[];
+  /** 接管 MVU 变量时副 API 返回的 MVU 命令文本(原样存进叶子,供回退/重算重放;实际写入由 mvuSync 完成) */
+  mvu_update?: string;
 }
 
 /**
@@ -700,6 +702,8 @@ export interface SummaryDelta {
  * AI 永远不产这些内部 op;它们只在 UI 手动改动时写入。
  */
 export interface StoredDelta {
+  /** 接管 MVU 时本楼产生的 MVU 变量更新命令文本(回退/重算时按楼重放用) */
+  mvuUpdate?: string;
   time?: string;
   location?: string;
   /** 覆盖型:当前所在的已记录场景节点完整路径(由粗到细);权威定位 */

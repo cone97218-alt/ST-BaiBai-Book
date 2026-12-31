@@ -11,6 +11,8 @@ const props = defineProps<{ name: string; size?: number | string }>();
 
 // 仅放路径数据,统一的 svg 外壳在模板里。stroke 风格。
 const PATHS: Record<string, string> = {
+  // 对话:聊天气泡
+  chat: '<path d="M4.5 5.5h15v9.5h-8.5L7 18.5V15H4.5z"/><path d="M8.5 9h7M8.5 12h4.5"/>',
   // 摘要:文档 + 文本行
   summary:
     '<path d="M6 3.5h8.5L19 8v12.5H6z"/><path d="M14 3.5V8h4.5"/><path d="M9 12.5h6M9 16h6M9 9h2"/>',

@@ -1,0 +1,839 @@
+/**
+ * AI 对话:状态、多会话、持久化、流式请求、编辑/删除/重新生成、确认写回。
+ * 对话记录跟聊天绑定:优先存 TauriTavern 聊天存储(每聊天独立),不可用时降级 localStorage。
+ * 每个模式可以有多条会话;初始化结果填入后跟随角色/世界书保存,不受换聊天影响。
+ */
+import { reactive } from 'vue';
+import { mainApiAvailable, requestCompletion, requestViaMainApi, type ChatMsg } from '@/api/client';
+import { currentCharKey, currentCharMvuRule, getChannelForTask, setCurrentCharMvuRule } from '@/api/settings';
+import { prevAiFloor } from '@/memory/engine';
+import { refreshInjection } from '@/memory/inject';
+import { applyMvuUpdateForFloor, restoreMvuCommandForFloor } from '@/memory/mvuSync';
+import { memory, replaceVarsTemplate } from '@/memory/store';
+import type { JsonValue } from '@/memory/types';
+import { getContext } from '@/st/context';
+import { ttStoreGet, ttStoreSet } from '@/st/tauritavern';
+import { toast } from '@/st/toast';
+import { buildCorrectionSystem, buildFreeChatSystem, buildInitSystem, parseCorrectionResponse, parseInitOutput } from './prompts';
+import { applySettingChanges, extractSettingsPatch, stripSettingsPatchForStreaming } from './settingsPatch';
+import type { ChatItem, ChatMode, InitVars, WorldbookEdit } from './types';
+import { applyWorldbookEdits, restoreWorldbookBackup } from './worldbook';
+
+const NS = 'baibai-book-chat';
+const KEY = 'threads';
+const LS_PREFIX = 'bbs.chat.threads.';
+
+export interface ChatSession {
+  id: string;
+  mode: ChatMode;
+  title: string;
+  items: ChatItem[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export const chatState = reactive({
+  chatId: '',
+  loaded: false,
+  mode: 'free' as ChatMode,
+  sessions: [] as ChatSession[],
+  active: { free: '', correct: '', init: '' } as Record<ChatMode, string>,
+  sending: false,
+  streamingId: '',
+  error: '',
+});
+
+function currentChatId(): string {
+  return getContext()?.getCurrentChatId?.() ?? 'default';
+}
+
+function newId(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  } catch {
+    /* ignore */
+  }
+  return `m-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function isChatItem(v: unknown): v is ChatItem {
+  if (!v || typeof v !== 'object') return false;
+  const r = v as Record<string, unknown>;
+  return (r.role === 'user' || r.role === 'assistant') && typeof r.content === 'string';
+}
+
+function normalizeItem(i: ChatItem): ChatItem {
+  if (i.init) {
+    const init = i.init as Partial<ChatItem['init']> & Record<string, unknown>;
+    i.init = {
+      rule: typeof init.rule === 'string' ? init.rule : '',
+      vars: init.vars ?? null,
+      fields: Array.isArray(init.fields) ? init.fields : [],
+      overlaps: Array.isArray(init.overlaps) ? init.overlaps : [],
+      worldbookEdits: Array.isArray(init.worldbookEdits) ? init.worldbookEdits : [],
+      note: typeof init.note === 'string' ? init.note : '',
+    };
+  }
+  if (i.proposal && typeof i.proposal.explanation !== 'string') i.proposal.explanation = '';
+  if (typeof i.reasoning === 'string') i.reasoning = normalizeReasoningText(i.reasoning);
+  return i;
+}
+
+function titleFromItems(items: ChatItem[]): string {
+  const firstUser = items.find(i => i.role === 'user' && i.content.trim());
+  return firstUser ? firstUser.content.trim().slice(0, 20) : '新对话';
+}
+
+function normalizeStore(raw: unknown): { sessions: ChatSession[]; active: Record<ChatMode, string> } {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const active: Record<ChatMode, string> = { free: '', correct: '', init: '' };
+  const sessions: ChatSession[] = [];
+  const modes: ChatMode[] = ['free', 'correct', 'init'];
+
+  if (Array.isArray(obj.sessions)) {
+    // 第二版:多会话
+    for (const rawSession of obj.sessions) {
+      if (!rawSession || typeof rawSession !== 'object') continue;
+      const s = rawSession as Record<string, unknown>;
+      const mode = s.mode;
+      if (mode !== 'free' && mode !== 'correct' && mode !== 'init') continue;
+      const items = Array.isArray(s.items) ? (s.items as unknown[]).filter(isChatItem).map(normalizeItem) : [];
+      sessions.push({
+        id: typeof s.id === 'string' && s.id ? s.id : newId(),
+        mode,
+        title: typeof s.title === 'string' && s.title.trim() ? s.title.trim() : titleFromItems(items),
+        items,
+        createdAt: typeof s.createdAt === 'number' ? s.createdAt : Date.now(),
+        updatedAt: typeof s.updatedAt === 'number' ? s.updatedAt : Date.now(),
+      });
+    }
+    const rawActive = obj.active && typeof obj.active === 'object' ? (obj.active as Record<string, unknown>) : {};
+    for (const mode of modes) {
+      const id = typeof rawActive[mode] === 'string' ? (rawActive[mode] as string) : '';
+      if (id && sessions.some(s => s.id === id && s.mode === mode)) active[mode] = id;
+    }
+  } else {
+    // 第一版:{ free: [], correct: [], init: [] } → 每条非空线程转成一条会话
+    for (const mode of modes) {
+      const rawItems = obj[mode];
+      const items = Array.isArray(rawItems) ? (rawItems as unknown[]).filter(isChatItem).map(normalizeItem) : [];
+      if (!items.length) continue;
+      const s: ChatSession = {
+        id: newId(),
+        mode,
+        title: titleFromItems(items),
+        items,
+        createdAt: items[0]?.at ?? Date.now(),
+        updatedAt: items[items.length - 1]?.at ?? Date.now(),
+      };
+      sessions.push(s);
+      active[mode] = s.id;
+    }
+  }
+
+  // 有会话但没记住当前项:默认选第一条
+  for (const mode of modes) {
+    if (!active[mode]) {
+      const first = sessions.find(s => s.mode === mode);
+      if (first) active[mode] = first.id;
+    }
+  }
+  return { sessions, active };
+}
+
+function lsKey(chatId: string): string {
+  return `${LS_PREFIX}${chatId}`;
+}
+
+export async function loadChatState(force = false): Promise<void> {
+  const id = currentChatId();
+  if (!force && chatState.loaded && chatState.chatId === id) return;
+  chatState.chatId = id;
+  chatState.loaded = false;
+  let raw: unknown = null;
+  const fromTt = await ttStoreGet(NS, KEY);
+  if (fromTt && typeof fromTt === 'object') {
+    raw = fromTt;
+  } else {
+    try {
+      const s = localStorage.getItem(lsKey(id));
+      raw = s ? JSON.parse(s) : null;
+    } catch {
+      raw = null;
+    }
+  }
+  const norm = normalizeStore(raw);
+  chatState.sessions = norm.sessions;
+  chatState.active = norm.active;
+  chatState.loaded = true;
+}
+
+export async function saveChatState(): Promise<void> {
+  const id = chatState.chatId || currentChatId();
+  const payload = JSON.parse(JSON.stringify({ version: 2, sessions: chatState.sessions, active: chatState.active }));
+  const ok = await ttStoreSet(NS, KEY, payload);
+  if (!ok) {
+    try {
+      localStorage.setItem(lsKey(id), JSON.stringify(payload));
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+let chatEventsBound = false;
+export function initChatStore(): void {
+  void loadChatState();
+  if (chatEventsBound) return;
+  chatEventsBound = true;
+  const ctx = getContext();
+  const et = ctx?.eventTypes;
+  if (ctx?.eventSource && et?.CHAT_CHANGED) {
+    ctx.eventSource.on(et.CHAT_CHANGED, () => {
+      stopChat();
+      void loadChatState(true);
+    });
+  }
+}
+
+/* ============ 多会话 ============ */
+
+export function sessionsForMode(mode: ChatMode): ChatSession[] {
+  return chatState.sessions.filter(s => s.mode === mode);
+}
+
+export function activeSession(mode: ChatMode): ChatSession | null {
+  const id = chatState.active[mode];
+  if (!id) return null;
+  return chatState.sessions.find(s => s.id === id && s.mode === mode) ?? null;
+}
+
+export function activeSessionId(mode: ChatMode): string {
+  return activeSession(mode)?.id ?? '';
+}
+
+export function currentSessionItems(mode: ChatMode): ChatItem[] {
+  return activeSession(mode)?.items ?? [];
+}
+
+function ensureSession(mode: ChatMode): ChatSession {
+  const cur = activeSession(mode);
+  if (cur) return cur;
+  const s = reactive<ChatSession>({
+    id: newId(),
+    mode,
+    title: '新对话',
+    items: [],
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+  chatState.sessions.push(s);
+  chatState.active[mode] = s.id;
+  return s;
+}
+
+export async function newSession(mode: ChatMode): Promise<void> {
+  if (chatState.sending) return;
+  const cur = activeSession(mode);
+  if (cur && !cur.items.length) return; // 当前就是空会话,不重复新建
+  const s = reactive<ChatSession>({
+    id: newId(),
+    mode,
+    title: '新对话',
+    items: [],
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+  chatState.sessions.push(s);
+  chatState.active[mode] = s.id;
+  await saveChatState();
+}
+
+export async function switchSession(mode: ChatMode, id: string): Promise<void> {
+  if (chatState.sending) return;
+  if (!id || !chatState.sessions.some(s => s.id === id && s.mode === mode)) return;
+  chatState.active[mode] = id;
+  await saveChatState();
+}
+
+export async function deleteSession(mode: ChatMode, id: string): Promise<void> {
+  if (chatState.sending) return;
+  const idx = chatState.sessions.findIndex(s => s.id === id && s.mode === mode);
+  if (idx < 0) return;
+  chatState.sessions.splice(idx, 1);
+  if (chatState.active[mode] === id) {
+    const rest = chatState.sessions.filter(s => s.mode === mode);
+    chatState.active[mode] = rest.length ? rest[rest.length - 1].id : '';
+  }
+  await saveChatState();
+}
+
+function findItem(id: string): { session: ChatSession; item: ChatItem } | null {
+  for (const s of chatState.sessions) {
+    const item = s.items.find(i => i.id === id);
+    if (item) return { session: s, item };
+  }
+  return null;
+}
+
+/* ============ 发送 / 流式 ============ */
+
+let abortCtrl: AbortController | null = null;
+export function stopChat(): void {
+  try {
+    abortCtrl?.abort();
+  } catch {
+    /* ignore */
+  }
+  abortCtrl = null;
+}
+
+async function buildSystemFor(mode: ChatMode): Promise<{ system: string; floor?: number }> {
+  if (mode === 'free') return { system: await buildFreeChatSystem() };
+  if (mode === 'correct') {
+    const res = await buildCorrectionSystem();
+    if (!res.ok) throw new Error(res.error);
+    const chat = getContext()?.chat ?? [];
+    const floor = res.floor;
+    const leaf = (chat[floor]?.extra as { bbs_leaf?: unknown } | undefined)?.bbs_leaf;
+    if (!leaf) throw new Error('最新楼还没有摘要,请先摘要后再纠正变量');
+    return { system: res.system, floor };
+  }
+  const res = await buildInitSystem();
+  if (!res.ok) throw new Error(res.error);
+  return { system: res.system };
+}
+
+async function callModel(
+  messages: ChatMsg[],
+  onDelta: (delta: string, full: string) => void,
+  onReasoning: (delta: string, full: string) => void,
+  signal: AbortSignal,
+): Promise<string> {
+  const channel = getChannelForTask('chat');
+  if (channel) {
+    let got = false;
+    const wrap = (d: string, full: string) => {
+      if (d) got = true;
+      onDelta(d, full);
+    };
+    try {
+      return await requestCompletion({ ...channel, stream: true }, messages, { signal, onDelta: wrap, onReasoning });
+    } catch (e) {
+      if (signal.aborted || got) throw e;
+      // 模型/中转不支持流式时,回退非流式再试一次
+      return await requestCompletion({ ...channel, stream: false }, messages, { signal, onDelta: wrap, onReasoning });
+    }
+  }
+  if (mainApiAvailable()) {
+    const content = await requestViaMainApi(messages, { signal });
+    onDelta(content, content);
+    return content;
+  }
+  throw new Error('未配置对话渠道,且主 API 不可用。请到设置 → 副 API → 对话使用,或先配置主 API。');
+}
+
+/** 有些中转/模型把换行转义成字面量 \n 返回:还原成真正的换行 */
+function normalizeReasoningText(text: string): string {
+  return String(text ?? '')
+    .replace(/\\r\\n/g, '\n')
+    .replace(/\\n/g, '\n')
+    .replace(/\\t/g, '\t');
+}
+
+function currentLeafCommand(floor: number): string {
+  const msg = getContext()?.chat?.[floor] as { extra?: { bbs_leaf?: { delta?: { mvuUpdate?: unknown } } } } | undefined;
+  const text = msg?.extra?.bbs_leaf?.delta?.mvuUpdate;
+  return typeof text === 'string' ? text.trim() : '';
+}
+
+/**
+ * 把正文里的 <think> 等标签拆到 reasoning。
+ * 流式过程中也调用:未闭合的思考标签之后的内容先算 reasoning,不把标签原文显示到正文。
+ */
+function splitStreamingThinking(text: string): { content: string; reasoning: string } {
+  const openRe = /<(think|thinking|reasoning|reflection|analysis)\b[^>]*>/i;
+  let rest = String(text ?? '');
+  let content = '';
+  const parts: string[] = [];
+  for (;;) {
+    const m = openRe.exec(rest);
+    if (!m) {
+      content += rest;
+      break;
+    }
+    content += rest.slice(0, m.index);
+    const tag = m[1];
+    const afterOpen = rest.slice(m.index + m[0].length);
+    const closeRe = new RegExp(`</${tag}\\s*>`, 'i');
+    const cm = closeRe.exec(afterOpen);
+    if (cm) {
+      const inner = afterOpen.slice(0, cm.index).trim();
+      if (inner) parts.push(inner);
+      rest = afterOpen.slice(cm.index + cm[0].length);
+    } else {
+      const inner = afterOpen.trim();
+      if (inner) parts.push(inner);
+      rest = '';
+      break;
+    }
+  }
+  return { content: content.trim(), reasoning: parts.join('\n\n').trim() };
+}
+
+/** 有些模型把思维链写在正文的 <think> 等标签里:拆出来放到 reasoning,正文只留回答 */
+function splitInlineThinking(text: string): { content: string; reasoning: string } {
+  return splitStreamingThinking(text);
+}
+
+async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
+  const session = sessionId ? chatState.sessions.find(s => s.id === sessionId && s.mode === mode) : activeSession(mode);
+  if (!session) return;
+  const items = session.items;
+  const lastUserIdx = (() => {
+    for (let i = items.length - 1; i >= 0; i--) if (items[i].role === 'user') return i;
+    return -1;
+  })();
+  if (lastUserIdx < 0) return;
+
+  chatState.sending = true;
+  chatState.error = '';
+  const startChatId = chatState.chatId;
+  const startSessionId = session.id;
+  const ctrl = new AbortController();
+  abortCtrl = ctrl;
+
+  const placeholder = reactive<ChatItem>({ id: newId(), role: 'assistant', content: '', at: Date.now() });
+  items.push(placeholder);
+  chatState.streamingId = placeholder.id;
+
+  try {
+    const { system, floor } = await buildSystemFor(mode);
+    const oldCommand = mode === 'correct' && typeof floor === 'number' ? currentLeafCommand(floor) : '';
+    const history = items.slice(0, lastUserIdx + 1);
+    const messages: ChatMsg[] = [{ role: 'system', content: system }];
+    for (const m of history) {
+      if (m.role === 'user' || m.role === 'assistant') {
+        const text = m.content.trim();
+        if (text) messages.push({ role: m.role, content: text });
+      }
+    }
+
+    const result = await callModel(
+      messages,
+      (_d, full) => {
+        if (chatState.chatId !== startChatId || !chatState.sessions.some(s => s.id === startSessionId)) return;
+        const split = splitStreamingThinking(full);
+        const shown = stripSettingsPatchForStreaming(split.content);
+        if (placeholder.content !== shown) placeholder.content = shown;
+        if (split.reasoning) {
+          const r = normalizeReasoningText(split.reasoning);
+          if (placeholder.reasoning !== r) placeholder.reasoning = r;
+        }
+      },
+      (_d, full) => {
+        if (chatState.chatId !== startChatId || !chatState.sessions.some(s => s.id === startSessionId)) return;
+        const text = normalizeReasoningText(full);
+        if (placeholder.reasoning !== text) placeholder.reasoning = text;
+      },
+      ctrl.signal,
+    );
+
+    if (ctrl.signal.aborted) {
+      placeholder.stopped = true;
+      if (!placeholder.content.trim()) placeholder.content = '(已停止)';
+    } else {
+      const patch = extractSettingsPatch(result);
+      const split = splitInlineThinking(patch.clean);
+      if (split.reasoning && !placeholder.reasoning) placeholder.reasoning = normalizeReasoningText(split.reasoning);
+      const clean = split.content;
+      const hasPatch = patch.changes.length > 0;
+      if (hasPatch) placeholder.settingsProposal = { changes: patch.changes };
+      if (mode === 'free') {
+        placeholder.content = clean;
+        if (!placeholder.content && !hasPatch) throw new Error('模型返回空内容');
+      } else if (mode === 'correct') {
+        const parsed = parseCorrectionResponse(clean);
+        if (!parsed.command && !parsed.explanation) {
+          if (!hasPatch) throw new Error('模型没有返回变量命令或说明');
+          placeholder.content = clean || '已生成设置修改建议。';
+        } else {
+          placeholder.content = parsed.command;
+          placeholder.proposal = {
+            command: parsed.command,
+            explanation: parsed.explanation,
+            floor: floor ?? -1,
+            oldCommand,
+          };
+        }
+      } else {
+        const parsed = parseInitOutput(clean);
+        if (parsed) {
+          placeholder.init = parsed;
+          placeholder.content = parsed.note || '已分析完成。';
+        } else {
+          placeholder.content = clean;
+          if (!placeholder.content && !hasPatch) throw new Error('模型返回空内容');
+          if (!placeholder.content) placeholder.content = '已生成设置修改建议。';
+        }
+      }
+    }
+  } catch (e) {
+    if (ctrl.signal.aborted) {
+      placeholder.stopped = true;
+      if (!placeholder.content.trim()) placeholder.content = '(已停止)';
+    } else {
+      placeholder.error = true;
+      placeholder.content = e instanceof Error ? e.message : String(e);
+    }
+  } finally {
+    if (abortCtrl === ctrl) abortCtrl = null;
+    chatState.sending = false;
+    chatState.streamingId = '';
+    if (session) session.updatedAt = Date.now();
+    // 生成期间切了聊天:不要把旧聊天的会话写到新聊天里
+    if (chatState.chatId === startChatId) await saveChatState();
+  }
+}
+
+/** 估算一次完整请求的 token(系统提示词与上下文 + 对话历史);按字节/3.35 估算,非精确 tokenizer */
+export async function estimateRequestTokens(
+  mode: ChatMode,
+): Promise<{ total: number; system: number; history: number }> {
+  const session = activeSession(mode);
+  const items = session?.items ?? [];
+  const historyText = items
+    .filter(i => i.content.trim())
+    .map(i => `${i.role === 'user' ? '用户' : '助手'}: ${i.content}`)
+    .join('\n');
+  let systemText = '';
+  try {
+    const built = await buildSystemFor(mode);
+    systemText = built.system;
+  } catch {
+    /* 上下文构建失败时只估算对话历史 */
+  }
+  const est = (t: string) => Math.ceil(new TextEncoder().encode(t).length / 3.35);
+  const system = est(systemText);
+  const history = est(historyText);
+  return { total: system + history, system, history };
+}
+
+export async function sendMessage(text: string): Promise<void> {
+  const content = String(text ?? '').trim();
+  if (!content || chatState.sending) return;
+  if (!chatState.loaded) await loadChatState();
+  const session = ensureSession(chatState.mode);
+  session.items.push({ id: newId(), role: 'user', content, at: Date.now() });
+  session.updatedAt = Date.now();
+  if (!session.title.trim() || session.title === '新对话') session.title = content.slice(0, 20);
+  await saveChatState();
+  await generate(chatState.mode, session.id);
+}
+
+/* ============ 编辑 / 删除 / 重新生成 ============ */
+
+export async function deleteMessage(mode: ChatMode, id: string): Promise<void> {
+  if (chatState.sending) return;
+  const session = activeSession(mode);
+  if (!session) return;
+  const idx = session.items.findIndex(i => i.id === id);
+  if (idx < 0) return;
+  session.items.splice(idx, 1);
+  await saveChatState();
+}
+
+export async function editMessage(mode: ChatMode, id: string, text: string): Promise<void> {
+  if (chatState.sending) return;
+  const session = activeSession(mode);
+  const item = session?.items.find(i => i.id === id);
+  if (!session || !item) return;
+  const t = String(text ?? '').trim();
+  if (item.proposal) {
+    item.proposal.command = t;
+    item.content = t;
+  } else {
+    item.content = t;
+  }
+  session.updatedAt = Date.now();
+  await saveChatState();
+}
+
+/** 重新生成某条 AI 回复(默认最后一条):删掉它和之后的,再重新请求 */
+export async function regenerate(mode: ChatMode, assistantId?: string): Promise<void> {
+  if (chatState.sending) return;
+  const session = activeSession(mode);
+  if (!session) return;
+  const items = session.items;
+  let idx = -1;
+  if (assistantId) idx = items.findIndex(i => i.id === assistantId);
+  else {
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i].role === 'assistant') {
+        idx = i;
+        break;
+      }
+    }
+  }
+  if (idx < 0) return;
+  items.splice(idx);
+  await saveChatState();
+  await generate(mode, session.id);
+}
+
+/** 编辑用户消息并重新生成(删掉该消息之后的全部回复) */
+export async function editAndRegenerate(mode: ChatMode, userId: string, text: string): Promise<void> {
+  if (chatState.sending) return;
+  const session = activeSession(mode);
+  if (!session) return;
+  const idx = session.items.findIndex(i => i.id === userId);
+  if (idx < 0) return;
+  session.items[idx].content = String(text ?? '').trim();
+  session.items.splice(idx + 1);
+  session.updatedAt = Date.now();
+  await saveChatState();
+  await generate(mode, session.id);
+}
+
+export async function clearThread(mode: ChatMode): Promise<void> {
+  if (chatState.sending) return;
+  const session = activeSession(mode);
+  if (!session) return;
+  session.items.splice(0);
+  session.title = '新对话';
+  session.updatedAt = Date.now();
+  await saveChatState();
+}
+
+/* ============ 确认写回 ============ */
+
+export async function applyCorrection(mode: ChatMode, id: string): Promise<boolean> {
+  const found = findItem(id);
+  const p = found?.item.proposal;
+  if (!found || !p || p.applied) return false;
+  const res = await applyMvuUpdateForFloor(p.floor, p.command);
+  if (!res.ok) {
+    toast(res.error ?? '修正失败', 'error');
+    return false;
+  }
+  p.applied = true;
+  await saveChatState();
+  toast(`已覆盖第 ${p.floor + 1} 楼的变量命令并重新写回`, 'success');
+  return true;
+}
+
+export function applyInitRule(mode: ChatMode, id: string): boolean {
+  const found = findItem(id);
+  const init = found?.item.init;
+  if (!found || !init || !init.rule.trim()) return false;
+  const prev = currentCharMvuRule();
+  setCurrentCharMvuRule(init.rule);
+  found.item.initUndo = { ...(found.item.initUndo ?? {}), rule: prev };
+  found.item.initApplied = { ...(found.item.initApplied ?? {}), rule: true };
+  void saveChatState();
+  toast('已覆盖当前角色的 MVU 变量规则', 'success');
+  return true;
+}
+
+export function undoInitRule(mode: ChatMode, id: string): boolean {
+  const found = findItem(id);
+  const prev = found?.item.initUndo?.rule;
+  if (!found || prev === undefined) return false;
+  setCurrentCharMvuRule(prev);
+  found.item.initApplied = { ...(found.item.initApplied ?? {}), rule: false };
+  delete found.item.initUndo?.rule;
+  void saveChatState();
+  toast('已撤回 MVU 变量规则', 'success');
+  return true;
+}
+
+function wbEntryKey(world: string, entry: string): string {
+  return `${world}::${entry}`;
+}
+
+export async function applyInitWorldbook(
+  mode: ChatMode,
+  id: string,
+  selected?: WorldbookEdit[],
+): Promise<boolean> {
+  const found = findItem(id);
+  const allEdits = found?.item.init?.worldbookEdits ?? [];
+  const appliedMap = found?.item.worldbookApplied ?? {};
+  const chosen = (selected?.length ? selected : allEdits).filter(e => !appliedMap[wbEntryKey(e.world, e.entry)]);
+  if (!found || !chosen.length) return false;
+  const res = await applyWorldbookEdits(chosen);
+  if (!res.ok && res.applied === 0) {
+    toast(res.errors[0] ?? '写回世界书失败', 'error');
+    return false;
+  }
+  const okKeys = new Set(res.appliedKeys ?? []);
+  const appliedEdits = chosen.filter(e => okKeys.has(`${e.world}::${e.entry}`));
+  if (appliedEdits.length) {
+    const nextApplied: Record<string, boolean> = { ...(found.item.worldbookApplied ?? {}) };
+    for (const e of appliedEdits) nextApplied[wbEntryKey(e.world, e.entry)] = true;
+    found.item.worldbookApplied = nextApplied;
+    const batch = {
+      backupId: res.backupId ?? '',
+      entries: appliedEdits.map(e => ({ world: e.world, entry: e.entry })),
+    };
+    const batches = [...(found.item.initUndo?.worldbookBatches ?? [])];
+    if (found.item.initUndo?.worldbook) batches.unshift(found.item.initUndo.worldbook);
+    batches.push(batch);
+    found.item.initUndo = { ...(found.item.initUndo ?? {}), worldbookBatches: batches };
+    delete found.item.initUndo.worldbook;
+    found.item.initApplied = { ...(found.item.initApplied ?? {}), worldbook: true };
+  }
+  void saveChatState();
+  if (res.errors.length) toast(`已写回 ${res.applied} 条,部分失败:${res.errors[0]}`, 'warning');
+  else toast(`已写回世界书 ${res.applied} 条(原内容已备份)`, 'success');
+  return appliedEdits.length > 0;
+}
+
+export async function undoInitWorldbook(mode: ChatMode, id: string): Promise<boolean> {
+  const found = findItem(id);
+  const undo = found?.item.initUndo;
+  const batches = [...(undo?.worldbookBatches ?? [])];
+  if (undo?.worldbook) batches.unshift(undo.worldbook);
+  if (!found || !batches.length) return false;
+  let restored = 0;
+  const errors: string[] = [];
+  for (const batch of batches) {
+    if (!batch.backupId) continue;
+    const res = await restoreWorldbookBackup(batch.backupId, batch.entries);
+    restored += res.restored;
+    errors.push(...res.errors);
+  }
+  if (restored === 0) {
+    toast(errors[0] ?? '撤回世界书失败', 'error');
+    return false;
+  }
+  delete found.item.worldbookApplied;
+  found.item.initApplied = { ...(found.item.initApplied ?? {}), worldbook: false };
+  if (found.item.initUndo) {
+    delete found.item.initUndo.worldbookBatches;
+    delete found.item.initUndo.worldbook;
+  }
+  void saveChatState();
+  toast(`已撤回世界书改写 ${restored} 条`, 'success');
+  return true;
+}
+
+export function applyInitVars(mode: ChatMode, id: string): boolean {
+  const found = findItem(id);
+  const vars = found?.item.init?.vars;
+  if (!found || !vars) return false;
+  const tier: 'char' | 'chat' = currentCharKey() ? 'char' : 'chat';
+  const prev = JSON.parse(JSON.stringify(memory.varTemplates[tier])) as { json: Record<string, unknown>; meaning: string; rule: string };
+  replaceVarsTemplate(tier, { json: vars.json as Record<string, JsonValue>, meaning: vars.meaning, rule: vars.rule });
+  refreshInjection();
+  found.item.initUndo = { ...(found.item.initUndo ?? {}), vars: { tier, template: prev } };
+  found.item.initApplied = { ...(found.item.initApplied ?? {}), vars: true };
+  void saveChatState();
+  toast(tier === 'char' ? '已覆盖当前角色的自定义变量模板' : '已覆盖当前聊天的自定义变量模板', 'success');
+  return true;
+}
+
+export function undoInitVars(mode: ChatMode, id: string): boolean {
+  const found = findItem(id);
+  const undo = found?.item.initUndo?.vars;
+  if (!found || !undo) return false;
+  replaceVarsTemplate(undo.tier, undo.template as { json: Record<string, JsonValue>; meaning: string; rule: string });
+  refreshInjection();
+  found.item.initApplied = { ...(found.item.initApplied ?? {}), vars: false };
+  delete found.item.initUndo?.vars;
+  void saveChatState();
+  toast('已撤回自定义变量模板', 'success');
+  return true;
+}
+
+export async function undoCorrection(mode: ChatMode, id: string): Promise<boolean> {
+  const found = findItem(id);
+  const p = found?.item.proposal;
+  if (!found || !p || !p.applied) return false;
+  const res = await restoreMvuCommandForFloor(p.floor, p.oldCommand ?? '');
+  if (!res.ok) {
+    toast(res.error ?? '撤回失败', 'error');
+    return false;
+  }
+  p.applied = false;
+  await saveChatState();
+  toast(`已撤回第 ${p.floor + 1} 楼的变量覆盖`, 'success');
+  return true;
+}
+
+
+/* ============ 初始化结果逐块编辑 ============ */
+
+export async function editInitRule(mode: ChatMode, id: string, text: string): Promise<boolean> {
+  const found = findItem(id);
+  if (!found?.item.init) return false;
+  found.item.init.rule = String(text ?? '').trim();
+  void saveChatState();
+  return true;
+}
+
+export async function editInitVars(mode: ChatMode, id: string, vars: InitVars): Promise<boolean> {
+  const found = findItem(id);
+  if (!found?.item.init) return false;
+  found.item.init.vars = {
+    json: vars.json,
+    meaning: String(vars.meaning ?? '').trim(),
+    rule: String(vars.rule ?? '').trim(),
+  };
+  void saveChatState();
+  return true;
+}
+
+export async function editWorldbookEdit(
+  mode: ChatMode,
+  id: string,
+  index: number,
+  patch: Partial<WorldbookEdit>,
+): Promise<boolean> {
+  const found = findItem(id);
+  const list = found?.item.init?.worldbookEdits;
+  if (!found || !list || !list[index]) return false;
+  list[index] = { ...list[index], ...patch };
+  void saveChatState();
+  return true;
+}
+
+
+/* ============ 设置修改建议:确认应用 / 撤回 ============ */
+
+export async function applySettingsProposal(mode: ChatMode, id: string): Promise<boolean> {
+  const found = findItem(id);
+  const sp = found?.item.settingsProposal;
+  if (!found || !sp || sp.applied || !sp.changes.length) return false;
+  const res = applySettingChanges(sp.changes);
+  if (!res.applied.length) {
+    toast(res.errors[0] ?? '没有可应用的设置', 'error');
+    return false;
+  }
+  sp.undo = res.applied.map(a => ({ key: a.key, value: a.oldValue }));
+  sp.appliedChanges = res.applied;
+  sp.applied = true;
+  refreshInjection();
+  await saveChatState();
+  if (res.errors.length) toast(`已应用 ${res.applied.length} 项,部分失败:${res.errors[0]}`, 'warning');
+  else toast(`已应用 ${res.applied.length} 项设置`, 'success');
+  return true;
+}
+
+export async function undoSettingsProposal(mode: ChatMode, id: string): Promise<boolean> {
+  const found = findItem(id);
+  const sp = found?.item.settingsProposal;
+  if (!found || !sp || !sp.applied || !sp.undo?.length) return false;
+  const res = applySettingChanges(sp.undo.map(u => ({ key: u.key, value: u.value })));
+  if (!res.applied.length) {
+    toast(res.errors[0] ?? '撤回失败', 'error');
+    return false;
+  }
+  sp.applied = false;
+  delete sp.undo;
+  delete sp.appliedChanges;
+  refreshInjection();
+  await saveChatState();
+  toast('已撤回设置修改', 'success');
+  return true;
+}

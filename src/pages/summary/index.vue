@@ -4,7 +4,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import { addSummary, appendOpToLatestLeaf, deleteLeafAt, deleteSummary, deleteSummarySubtrees, editLeafAt, editPlan, editSummary, invalidateSummaryAncestors } from '@/memory/apply';
 import { apiSettings } from '@/api/settings';
-import { batchBackfill, batchState, cancelBatchBackfill, engineState, floorBackfillState, isAiFloor, resummarizeNow, summarizeFloor, summarizeSelected, syncHiddenNow } from '@/memory/engine';
+import { batchBackfill, batchState, cancelBatchBackfill, engineState, floorBackfillState, isAiFloor, resummarizeNow, setFloorOmit, summarizeFloor, summarizeSelected, syncHiddenNow } from '@/memory/engine';
 import { estimateInjectionTokenBreakdown, refreshInjection, selectViewNodes, type ViewNode } from '@/memory/inject';
 import { compactTimeLabel, formatRange, splitTimeLabel } from '@/memory/timeTag';
 import { calculateRelativeDays, relativeTimeLabel, weekdayLabel } from '@/memory/timeRel';
@@ -71,6 +71,32 @@ const openPlans = computed(() => memory.plans.filter(p => p.status === 'open'));
 const plansOnly = computed(() => openPlans.value.filter(p => p.kind !== 'suspense'));
 const suspenses = computed(() => openPlans.value.filter(p => p.kind === 'suspense'));
 const hasLeaf = computed(() => derivedMeta.hasLeaf);
+
+/* 开场白不摘要:第一条 AI 楼之前没有用户消息即视为开场白;写 message.extra.bbs_omit(与番外同一标记,随聊天记录持久化) */
+const openingGreeting = computed<{ floor: number; omit: boolean } | null>(() => {
+  void derivedMeta.rev;
+  const chat = getContext()?.chat ?? [];
+  for (let i = 0; i < chat.length; i++) {
+    const m = chat[i];
+    if (!m || m.is_system) continue;
+    if (m.is_user) return null;
+    return { floor: i, omit: !!m.extra?.bbs_omit };
+  }
+  return null;
+});
+const openingToggleBusy = ref(false);
+async function toggleOpeningOmit(): Promise<void> {
+  const info = openingGreeting.value;
+  if (!info || openingToggleBusy.value) return;
+  openingToggleBusy.value = true;
+  try {
+    await setFloorOmit(info.floor, !info.omit);
+    toast(info.omit ? '已恢复开场白摘要' : '开场白已标记为番外,不参与摘要与注入', 'success');
+  } finally {
+    openingToggleBusy.value = false;
+  }
+}
+
 
 /* —— 折叠 ——
  * 两区各自攒多了都会把下方摘要顶远,故各自可折叠。标题行兼作折叠开关。
@@ -732,19 +758,41 @@ function floorLabel(r: SummaryRow): string {
   return r.floorLo === r.floorHi ? `#${r.floorLo}` : `#${r.floorLo} - #${r.floorHi}`;
 }
 
-async function onDelete(r: SummaryRow) {
+const deleteTarget = ref<{ row: SummaryRow; title: string; text: string } | null>(null);
+function onDelete(r: SummaryRow) {
   if (r.kind === 'leaf') {
-    if (!confirm('删除这条摘要?它带来的物品、计划、时间地点变化会按剩余摘要重新计算(可能回退);包含它的总结也会一并删除。原文楼层仍保持隐藏。')) return;
-    if (typeof r.msgIndex === 'number') deleteLeafAt(r.msgIndex);
+    deleteTarget.value = {
+      row: r,
+      title: '删除摘要',
+      text: '删除这条摘要?它带来的物品、计划、时间地点变化会按剩余摘要重新计算(可能回退);包含它的总结也会一并删除。原文楼层仍保持隐藏。',
+    };
+  } else if (r.imported) {
+    deleteTarget.value = {
+      row: r,
+      title: '删除导入历史',
+      text: '删除这条导入历史?它接管的旧楼层会重新显示并回到待摘要状态;原世界书内容不受影响。',
+    };
   } else {
-    if (r.imported) {
-      if (!confirm('删除这条导入历史?它接管的旧楼层会重新显示并回到待摘要状态;原世界书内容不受影响。')) return;
-      invalidateSummaryAncestors(r.id);
-      recomputeDerived();
-      await syncHiddenNow(true);
-      return;
-    }
-    if (!confirm('删除这条总结?被它收纳的下层摘要会重新展开,物品/计划等不受影响。')) return;
+    deleteTarget.value = {
+      row: r,
+      title: '删除总结',
+      text: '删除这条总结?被它收纳的下层摘要会重新展开,物品/计划等不受影响。',
+    };
+  }
+}
+async function confirmDeleteRow() {
+  const t = deleteTarget.value;
+  deleteTarget.value = null;
+  if (!t) return;
+  const r = t.row;
+  if (r.kind === 'leaf') {
+    if (typeof r.msgIndex === 'number') deleteLeafAt(r.msgIndex);
+  } else if (r.imported) {
+    invalidateSummaryAncestors(r.id);
+    recomputeDerived();
+    await syncHiddenNow(true);
+    return;
+  } else {
     deleteSummary(r.id);
   }
   refreshInjection();
@@ -966,6 +1014,15 @@ provide(SUMMARY_CTX, {
         </div>
       </div>
       <div class="bbs-summary-tools">
+        <button
+          v-if="openingGreeting"
+          class="bbs-greeting-toggle"
+          type="button"
+          :class="{ 'is-omit': openingGreeting.omit }"
+          :disabled="openingToggleBusy"
+          :title="openingGreeting.omit ? '点一下恢复开场白的摘要与注入' : '开场白只是规则说明或选项页时,点一下把它标记为番外:不摘要、不注入,随聊天记录保存'"
+          @click="toggleOpeningOmit"
+        >{{ openingGreeting.omit ? '恢复开场白' : '开场白不摘要' }}</button>
         <!-- 搜索:点放大镜展开搜索框(平时收起不占版面);已展开则收起并清空 -->
         <button
           v-if="!selectMode"
@@ -1415,10 +1472,46 @@ provide(SUMMARY_CTX, {
         </footer>
       </div>
     </ModalMask>
+    <ConfirmDialog
+      :open="!!deleteTarget"
+      :title="deleteTarget?.title ?? '删除'"
+      confirm-text="删除"
+      tone="danger"
+      confirm-icon="trash"
+      @cancel="deleteTarget = null"
+      @confirm="confirmDeleteRow"
+    >
+      {{ deleteTarget?.text }}
+    </ConfirmDialog>
   </section>
 </template>
 
 <style scoped>
+.bbs-greeting-toggle {
+  padding: 3px 10px;
+  border: 1px solid var(--bbs-line);
+  border-radius: var(--bbs-radius-pill, 999px);
+  background: transparent;
+  color: var(--bbs-ink);
+  font-family: var(--bbs-font-sans);
+  font-size: 0.78em;
+  line-height: 1.6;
+  opacity: 0.75;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity var(--bbs-dur) var(--bbs-ease), border-color var(--bbs-dur) var(--bbs-ease), color var(--bbs-dur) var(--bbs-ease);
+}
+.bbs-greeting-toggle:hover {
+  opacity: 1;
+  border-color: var(--bbs-accent);
+  color: var(--bbs-accent);
+}
+.bbs-greeting-toggle.is-omit {
+  border-color: var(--bbs-accent);
+  color: var(--bbs-accent);
+  opacity: 1;
+}
+
 .bbs-page {
   height: 100%;
   display: flex;

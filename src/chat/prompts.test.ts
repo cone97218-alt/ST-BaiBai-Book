@@ -1,0 +1,141 @@
+import { describe, expect, it } from 'vitest';
+import { apiSettings } from '@/api/settings';
+import { currentSettingsText, parseCorrectionOutput, parseCorrectionResponse, parseInitOutput, systemPromptFor } from './prompts';
+
+describe('parseCorrectionOutput', () => {
+  it('直接返回命令文本', () => {
+    expect(parseCorrectionOutput("_.set('a', 1);")).toBe("_.set('a', 1);");
+  });
+
+  it('剥掉 <UpdateVariable> 外层标签', () => {
+    expect(parseCorrectionOutput("<UpdateVariable>\n_.set('a', 1);\n</UpdateVariable>")).toBe("_.set('a', 1);");
+  });
+
+  it('剥掉 Markdown 代码块', () => {
+    expect(parseCorrectionOutput("```\n_.set('a', 1);\n```")).toBe("_.set('a', 1);");
+  });
+});
+
+describe('parseInitOutput', () => {
+  it('解析中文键的初始化结果', () => {
+    const raw = JSON.stringify({
+      变量规则: '规则文本',
+      自定义变量: { 结构: { 好感: 0 }, 含义: '好感含义', 规则: '好感规则' },
+      字段: [{ 路径: '好感', 含义: '对主角的好感', 剧情相关: true, 备注: '互动时变化' }],
+      重复内容: ['主角档案已在柏宝书设置里'],
+      说明: '共拆出 1 个字段',
+    });
+    const r = parseInitOutput(raw);
+    expect(r).not.toBeNull();
+    expect(r!.rule).toBe('规则文本');
+    expect(r!.vars).toEqual({ json: { 好感: 0 }, meaning: '好感含义', rule: '好感规则' });
+    expect(r!.fields).toEqual([{ path: '好感', meaning: '对主角的好感', storyRelated: true, note: '互动时变化' }]);
+    expect(r!.overlaps).toEqual(['主角档案已在柏宝书设置里']);
+    expect(r!.note).toBe('共拆出 1 个字段');
+  });
+
+  it('兼容英文键', () => {
+    const raw = JSON.stringify({
+      mvu_rules: 'r',
+      custom_vars: { json: { a: 1 }, meaning: 'm', rule: 'x' },
+      fields: [{ path: 'a', meaning: 'ma', story_related: false, note: 'n' }],
+      overlaps: ['o'],
+      note: 'n',
+    });
+    const r = parseInitOutput(raw);
+    expect(r).not.toBeNull();
+    expect(r!.rule).toBe('r');
+    expect(r!.vars?.json).toEqual({ a: 1 });
+    expect(r!.fields[0]).toMatchObject({ path: 'a', meaning: 'ma', storyRelated: false, note: 'n' });
+  });
+
+  it('解析世界书改写清单(改写与禁用)', () => {
+    const raw = JSON.stringify({
+      变量规则: 'r',
+      世界书改写: [
+        { 世界书: '书A', 条目: '变量规则', 操作: '禁用', 新内容: '', 说明: '已搬到柏宝书' },
+        { 世界书: '书A', 条目: '人物设定', 操作: '改写', 新内容: '只剩剧情设定', 说明: '删掉规则段' },
+      ],
+    });
+    const r = parseInitOutput(raw);
+    expect(r!.worldbookEdits).toEqual([
+      { world: '书A', entry: '变量规则', action: 'disable', content: '', newTitle: '', reason: '已搬到柏宝书' },
+      { world: '书A', entry: '人物设定', action: 'rewrite', content: '只剩剧情设定', newTitle: '', reason: '删掉规则段' },
+    ]);
+  });
+
+  it('不是 JSON 时返回 null', () => {
+    expect(parseInitOutput('抱歉,我无法完成')).toBeNull();
+  });
+});
+
+
+describe('parseCorrectionResponse', () => {
+  it('解析 JSON 里的说明与变量命令', () => {
+    const raw = JSON.stringify({ 说明: '好感加多了,改成加 2', 变量命令: "_.add('好感', 2)" });
+    expect(parseCorrectionResponse(raw)).toEqual({ explanation: '好感加多了,改成加 2', command: "_.add('好感', 2)" });
+  });
+
+  it('只有说明、没有命令(无需修改)也能解析', () => {
+    const raw = JSON.stringify({ 说明: '本楼变量没有问题', 变量命令: '' });
+    expect(parseCorrectionResponse(raw)).toEqual({ explanation: '本楼变量没有问题', command: '' });
+  });
+
+  it('不是 JSON 时回退成纯命令文本', () => {
+    expect(parseCorrectionResponse("_.set('a', 1);")).toEqual({ command: "_.set('a', 1);", explanation: '' });
+  });
+});
+
+describe('systemPromptFor 附带柏宝书基础知识', () => {
+  it('三种模式都包含基础知识', () => {
+    for (const mode of ['free', 'correct', 'init'] as const) {
+      const p = systemPromptFor(mode);
+      expect(p).toContain('柏宝书的基础知识');
+      expect(p).toContain('叶子');
+      expect(p).toContain('场景树');
+      expect(p).toContain('生活小档案');
+      expect(p).toContain('自定义变量');
+      expect(p).toContain('MVU 变量');
+    }
+  });
+});
+
+
+describe('currentSettingsText', () => {
+  it('包含主要开关与渠道信息', () => {
+    const t = currentSettingsText(false);
+    expect(t).toContain('插件总开关');
+    expect(t).toContain('自动摘要');
+    expect(t).toContain('摘要模块');
+    expect(t).toContain('自定义变量');
+    expect(t).toContain('MVU 接管');
+    expect(t).toContain('注入设置');
+    expect(t).toContain('向量召回');
+    expect(t).toContain('对话渠道');
+  });
+});
+
+
+describe('对话权限开关控制提示词', () => {
+  it('防剧透与允许修改设置按开关附加', () => {
+    const prevS = apiSettings.chatSpoilerGuard;
+    const prevE = apiSettings.chatAllowSettingsEdit;
+    try {
+      apiSettings.chatSpoilerGuard = false;
+      apiSettings.chatAllowSettingsEdit = false;
+      let p = systemPromptFor('free');
+      expect(p).not.toContain('【防剧透】');
+      expect(p).not.toContain('设置修改权限');
+
+      apiSettings.chatSpoilerGuard = true;
+      apiSettings.chatAllowSettingsEdit = true;
+      p = systemPromptFor('free');
+      expect(p).toContain('【防剧透】');
+      expect(p).toContain('设置修改权限');
+      expect(p).toContain('SettingsPatch');
+    } finally {
+      apiSettings.chatSpoilerGuard = prevS;
+      apiSettings.chatAllowSettingsEdit = prevE;
+    }
+  });
+});

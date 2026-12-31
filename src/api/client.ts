@@ -45,6 +45,10 @@ function alternateUrl(url: string): string {
 
 export interface RequestOptions {
   signal?: AbortSignal;
+  /** 流式增量回调:delta 为本次新增文本,full 为累计文本;非流式只在拿到整段时回调一次 */
+  onDelta?: (delta: string, full: string) => void;
+  /** 模型原生思维链增量回调(字段 reasoning_content / reasoning / thinking 等);没有则不调用 */
+  onReasoning?: (delta: string, full: string) => void;
 }
 
 function validTimeoutSec(value: unknown): number {
@@ -206,7 +210,7 @@ async function requestCompletionAtUrl(
 
     // 流式:按 SSE 增量拼接;非流式:直接解析 JSON。
     if (stream) {
-      const content = await readSseContent(resp);
+      const content = await readSseContent(resp, opts.onDelta, opts.onReasoning);
       if (!content) throw new ApiError('副 API 返回空内容');
       return content;
     }
@@ -217,7 +221,10 @@ async function requestCompletionAtUrl(
     }
 
     const content = extractContent(data);
+    const reasoning = extractReasoning(data);
+    if (reasoning) opts.onReasoning?.(reasoning, reasoning);
     if (!content) throw new ApiError('副 API 返回空内容');
+    opts.onDelta?.(content, content);
     return content;
   });
 }
@@ -226,16 +233,24 @@ async function requestCompletionAtUrl(
  * 读取 SSE 流(text/event-stream),拼接 delta.content。
  * ST 的 generate 端点在 stream=true 时透传上游 SSE:每行 `data: {json}`,以 `data: [DONE]` 结束。
  */
-async function readSseContent(resp: Response): Promise<string> {
+async function readSseContent(
+  resp: Response,
+  onDelta?: (delta: string, full: string) => void,
+  onReasoning?: (delta: string, full: string) => void,
+): Promise<string> {
   const reader = resp.body?.getReader();
   if (!reader) {
     // 无法流式读取(理论上不会):退回当作整体 JSON 处理
     const data = await resp.json().catch(() => null);
-    return data ? extractContent(data) : '';
+    if (!data) return '';
+    const reasoning = extractReasoning(data);
+    if (reasoning) onReasoning?.(reasoning, reasoning);
+    return extractContent(data);
   }
   const decoder = new TextDecoder();
   let buf = '';
   let out = '';
+  let reasoningOut = '';
   for (; ;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -251,8 +266,17 @@ async function readSseContent(resp: Response): Promise<string> {
       try {
         const json = JSON.parse(payload);
         if (json?.error) throw new ApiError(json.error.message || '副 API 返回错误');
-        const delta = json?.choices?.[0]?.delta?.content ?? json?.choices?.[0]?.message?.content ?? json?.choices?.[0]?.text;
-        if (typeof delta === 'string') out += delta;
+        const choice = json?.choices?.[0];
+        const rDelta = choice?.delta?.reasoning_content ?? choice?.delta?.reasoning ?? choice?.delta?.thinking ?? choice?.message?.reasoning_content ?? choice?.message?.reasoning;
+        if (typeof rDelta === 'string' && rDelta) {
+          reasoningOut += rDelta;
+          onReasoning?.(rDelta, reasoningOut);
+        }
+        const delta = choice?.delta?.content ?? choice?.message?.content ?? choice?.text;
+        if (typeof delta === 'string') {
+          out += delta;
+          onDelta?.(delta, out);
+        }
       } catch (e) {
         if (e instanceof ApiError) throw e;
         // 单行解析失败忽略(可能是注释行/心跳)
@@ -260,6 +284,13 @@ async function readSseContent(resp: Response): Promise<string> {
     }
   }
   return out.trim();
+}
+
+/** 从标准 OpenAI 响应体提取原生思维链(reasoning_content / reasoning / thinking) */
+function extractReasoning(data: any): string {
+  const msg = data?.choices?.[0]?.message ?? data?.choices?.[0];
+  const r = msg?.reasoning_content ?? msg?.reasoning ?? msg?.thinking ?? data?.reasoning_content ?? data?.reasoning ?? '';
+  return typeof r === 'string' ? r.trim() : '';
 }
 
 /** 从标准 OpenAI 响应体提取文本 */

@@ -14,19 +14,44 @@
  *         {{protagonist_block}} {{items_block}} {{plans_block}} {{content}}
  */
 
-import { apiSettings, type Verbosity } from '@/api/settings';
+import { apiSettings, currentCharMvuRule, getModuleRuleHere, getPromptModulesHere, isCustomVarsEnabledHere, isMvuTakeoverHere, type Verbosity } from '@/api/settings';
+import { expandMvuMacros } from './mvuSync';
 import { fmtConditionFragments } from './conditionPatch';
 import { fmtLifeDetail } from './lifeDetails';
 import { fmtNpcSummaryList, NPC_AFFINITY_FIELDS, type NpcSummaryView } from './npcRelations';
 import { RULE_COMPLETE_TIME_ANCHOR } from './timeTag';
 // 新提示词正文以原版文本文件为准(?raw 内联,可原样保留排版与标签)。
-import summaryRaw from './prompts/summary.txt?raw';
+import summaryBaseRaw from './prompts/summary/base.txt?raw';
 import resummaryRaw from './prompts/resummary.txt?raw';
 import resummary2Raw from './prompts/resummary2.txt?raw';
 import tasksRaw from './prompts/tasks.txt?raw';
 import builtinProtocolsRaw from './prompts/builtin-protocols.txt?raw';
 import dataWrappersRaw from './prompts/data-wrappers.txt?raw';
 import type { ItemLogEntry, JsonValue, MemLifeDetail, MemPlan, MemProtagonist, PlanOutcome, SceneFocus } from './types';
+import {
+  buildModuleFields,
+  buildModuleReviewItems,
+  buildMvuRulesSection,
+  buildMvuStateBlock,
+  MVU_FIELD_TMPL,
+  MVU_THINKING_ITEM,
+  buildModuleStateInputs,
+  buildModuleThinkingItems,
+  buildSelfCheckIncrement,
+  buildStateChangesFields,
+  buildTemplateFieldRules,
+  DEFAULT_PROMPT_MODULES,
+  moduleOn,
+  moduleRulesText,
+  modulesMask,
+  PROMPT_MODULE_IDS,
+  THINKING_HEAD,
+  THINKING_SELF_CHECK,
+  THINKING_TAIL,
+  THINKING_VARS_ITEM,
+  type PromptModuleId,
+  type PromptModules,
+} from './promptModules';
 
 /** 按「===== NAME =====」分节解析协议文件(08)。 */
 function protocolSections(raw: string): Record<string, string> {
@@ -65,11 +90,11 @@ function afterStandaloneCore(raw: string): string {
 }
 /** 去掉独立核心:核心统一放在「破限」位(JAILBREAK_PROMPT)。
  *  正文提示词不再重复携带,避免同一请求里核心出现两次、也避免看起来「破限被拆散」。 */
-const SUMMARY_BODY = afterStandaloneCore(summaryRaw);
 const RESUMMARY_BODY = afterStandaloneCore(resummaryRaw);
 const RESUMMARY2_BODY = afterStandaloneCore(resummary2Raw);
 
-const SUMMARY_SPLIT = splitPrompt(SUMMARY_BODY);
+/** 摘要内置提示词 = 公共基座(base.txt) + 可开关模块片段(promptModules.ts);基座里的 {{module_*}} 占位由拼装填充。 */
+const SUMMARY_BASE_SPLIT = splitPrompt(summaryBaseRaw.replace(/\r\n/g, '\n'));
 const RESUMMARY_SPLIT = splitPrompt(RESUMMARY_BODY);
 const RESUMMARY2_SPLIT = splitPrompt(RESUMMARY2_BODY);
 
@@ -152,7 +177,7 @@ summary 用于记录本回合发生的剧情;除此之外的字段(items、plans
 拿不准时,宁可不写,也不要猜测或记录价值不高的信息。`;
 
 /** 物品规则(items 字段)。 */
-export const RULE_ITEMS = `═══ 【物品规则】(items 字段,严格筛选) ═══
+export const RULE_ITEMS = `【物品】
 默认不记。只有同时满足下列三条才记,缺一即弃:
   ✓ 角色主动获取并有意保留(买、捡、收到、偷、制作)
   ✓ 对剧情有意义(可交易/可使用/有情感价值/是线索/是武器装备)
@@ -182,7 +207,7 @@ export const RULE_ITEMS = `═══ 【物品规则】(items 字段,严格筛�
   ✦ 拿不准是否寄存 → 默认随身(不写 carried/location),宁可随身也不要凭空安排一个存放地。`;
 
 /** 场景/地点规则(scenes 字段)。 */
-export const RULE_SCENES = `═══ 【场景/地点规则】(scenes 字段,默认不记) ═══
+export const RULE_SCENES = `【场景地点】
 只记录**有名字、角色实际到达、且你能写出具体描述**的地点;路过、无名、临时的场所不记。
 【描述必填(铁律)】每个记录的地点都必须能写出一句具体、客观的描述(它是什么、关键特征/与剧情相关的要素)。
   ✦ 写不出有意义描述的地点 = 没有记录价值,直接不记。这条同时用来过滤过于宽泛的背景:
@@ -212,7 +237,7 @@ export const RULE_SCENES = `═══ 【场景/地点规则】(scenes 字段,�
   ✦ location 写得比任何已记录节点都细时(如「302室屋内」而树里只到「302室」),locationPath 就给到**能对上的那一级**(["...","302室"]);location 与某节点同名时,locationPath 就指向它。改了 location 务必同步给 locationPath。`;
 
 /** 用户操控主角的客观当前档案规则。 */
-export const RULE_PROTAGONIST = `═══ 【主角当前档案规则】(protagonist 字段,覆盖型) ═══
+export const RULE_PROTAGONIST = `【主角当前档案】
 这是 {{user}} 本人的当前客观档案,与 NPC 名册分开。只在【待摘要正文】明确揭示或改变了会影响后续续写的信息时输出:
   ✦ gender:明确的性别/性别表现。
   ✦ age:年龄。**在正文明确提到时写**(档案里还没有→补填;已有→仅明确纠正/变化才写),写正文原话的值(如「25」「二十出头」),**不要自己按时间流逝换算**——系统会记录此刻的故事时间作锚点,以后随剧情时间自动推算,你反复输出反而会把锚点刷乱。
@@ -228,7 +253,7 @@ export const RULE_PROTAGONIST = `═══ 【主角当前档案规则】(protag
   ✦ 字段省略=保持旧值;空字符串=明确清空旧值。没有客观变化就不要输出 protagonist。`;
 
 /** 只对 NPC 好感字段开放估算,不放宽事实摘要/关系/主角档案的证据边界。 */
-export const RULE_NPC_AFFINITY = `═══ 【内心好感与外在态度规则】(NPC 对 {{user}} 的稳定倾向估计) ═══
+export const RULE_NPC_AFFINITY = `【内心好感与外在态度规则】
 【有限估算例外】仅 npcs.add/update 的 affinityInner、affinityOuter、affinityNote 允许结合已知人设、此前状态和本轮剧情自动估算;其他字段和 summary 仍只记有依据的事实。估计不是已证实的内心,不得把它抄入 summary/relation/ties/personality 或据此确认关系、伏笔、动机。
 【五档,不是分数】两侧各自只接受整数 -2、-1、0、1、2,含义如下:
 ${NPC_AFFINITY_FIELDS.map(f => `  ${f.label}(${f.key}):${f.options.filter(o => o.value !== '').map(o => `${o.value}=${o.label}`).join(';')}`).join('\n')}
@@ -242,7 +267,7 @@ ${NPC_AFFINITY_FIELDS.map(f => `  ${f.label}(${f.key}):${f.options.filter(o => o
 【分工与视角】relation 保留关系称谓与可观察立场,ties 保留长期人际结构;内置好感不写入自定义变量,不要据此新建或同步同名变量(用户已有变量仅按其原规则独立处理)。内在估计不代表主角或其他角色知情,不可让人读心、揭穿秘密或自动表白。`;
 
 /** NPC 规则(npcs 字段)。 */
-export const RULE_NPCS = `═══ 【NPC 规则】(npcs 字段,极严筛选) ═══
+export const RULE_NPCS = `【NPC 名册】
 {{user}} 本人不放进 NPC 名册;其变化写入 protagonist。NPC **默认不记**,门槛比物品更高 —— 宁可漏记,也绝不滥记;绝大多数楼层不产生任何 npcs.add。
 ━━ 准入硬门槛(必须满足其一,否则一律不记) ━━
   ① 该角色与 {{user}} 发生过**直接、具体且有剧情意义的互动**:有来有往的对话、冲突对抗、交易、结伴同行、情感往来、给予关键信息/物品等。一次性的服务性接触(点菜、问路、买东西、检票)**不算**互动。
@@ -294,7 +319,7 @@ ${RULE_NPC_AFFINITY}
 【复用已有,严禁重复】上方【已登场NPC】是已记录名册。同一角色务必复用既有名字,不要换个叫法再记一遍;已在名册里且无变化 → 不输出 npcs。`;
 
 /** 互动局势卡规则(sceneFocus 字段)。 */
-export const RULE_SCENE_FOCUS = `═══ 【互动局势卡规则】(sceneFocus 字段,覆盖型单对象) ═══
+export const RULE_SCENE_FOCUS = `【互动局势】
 它是「眼下正在发生什么」的一小张快照,帮写作 AI 衔接当下场面。整卡覆盖语义,默认不动:
   ✦ 省略 sceneFocus = 保持上一张;写 null = 明确清空(场面彻底结束/章节落幕才用)。
   ✦ 要写就写完整一张卡(不是补丁):situation + participants 必填,其余可选。
@@ -311,7 +336,7 @@ export const RULE_SCENE_FOCUS = `═══ 【互动局势卡规则】(sceneFocu
 【克制】本卡与 tension 是写给写作 AI 的隐性氛围约束(别在冷战时写成腻歪),不是点名要求;正文自然体现即可,严禁复述或点破本卡内容。`;
 
 /** 生活小档案规则(lifeDetails 字段)。 */
-export const RULE_LIFE_DETAILS = `═══ 【生活小档案规则】(lifeDetails 字段,极严筛选) ═══
+export const RULE_LIFE_DETAILS = `【生活小档案】
 记录**主角及主要角色**的偏好/习惯/近期个人状态,帮写作 AI 在相关时自然贴合;不扩展到路人或一次性配角。
 【所属人物必填】每条 add 必须带 subject:主角固定写字面值 "user"(不是主角姓名),主要角色写 NPC 名册中的确切名字(含本楼按 NPC 规则新增/标记 important 的主要角色)。一条只属于一个人,多人相同习惯分开记录。text 写该人物的具体细节,展示时系统会补上姓名;把“我/他/她”解析成明确所属人物,不把说话者、被谈论者或 user 混为一人。主语不明宁可不记。
 【铁律:只认本人明确陈述、或正文明确揭示的事实】禁止从行为/语气推断偏好与内心;一次吃了煎饼不等于爱吃煎饼。引语、转述、玩笑、反讽或猜测不能直接当成该人物的真实习惯;没有可靠明文依据不记。好感与态度估计不写这里。
@@ -325,7 +350,7 @@ export const RULE_LIFE_DETAILS = `═══ 【生活小档案规则】(lifeDeta
 【克制】这些细节仅作相关人物的写作参考,不是写作任务;严禁在 summary 里逐条罗列,不得把某人的习惯套给别人。`;
 
 /** 计划/悬念规则(plans 字段)。 */
-export const RULE_PLANS = `═══ 【计划/悬念规则】(plans 字段) ═══
+export const RULE_PLANS = `【计划与悬念】
 分"计划"(plan)和"悬念"(suspense)两类。共同铁律:【默认不写】。只有确信一件事必须被长期记住、否则会损害后续剧情,才记。绝大多数楼层不产生任何 plans.add。
 ━━ 准入第一关:跨场景存活测试(最重要) ━━
 问:"这件事会在接下来一两个回合的自然推进里得到结果吗?"
@@ -376,7 +401,7 @@ reason 必填一句,写清「为什么了结 / 如何收场」。⚠️最易错
  * 自定义变量规则(vars 字段,路径命令)。仅当用户配置了变量(有当前状态或说明)时才注入(见 {{vars_rule}})。
  * 变量是一棵 JSON 状态树,AI 用 set/assign/remove/add 按路径自由增删改,可在【说明】约定下新建对象/字段。
  */
-export const RULE_VARS = `═══ 【自定义变量规则】(vars 字段,路径命令) ═══
+export const RULE_VARS = `【自定义变量】
 上方【自定义变量·当前状态】是一棵 JSON 状态树(结算到此刻);【变量含义】告诉你每个字段是什么;【变量变化规则】告诉你何时怎么变、可否新建。
 当本回合正文里发生了明确、具体的事件、导致状态该变时,在 vars 字段输出一个**命令数组**去修改它。每条命令是一个对象:
   · 赋值/覆盖:{ "op":"set", "path":"路径", "value":新值 }
@@ -392,7 +417,7 @@ export const RULE_VARS = `═══ 【自定义变量规则】(vars 字段,路�
  * 摘要正文的时间语言铁律。所有摘要层级共用,自定义模板也会在构造时强制追加。
  * 相对时间在生成当下可能正确,但存进长期记忆后会随「现在」移动而失真,故入库前就绝对化。
  */
-export const RULE_ABSOLUTE_TIME_LANGUAGE = `═══ 【摘要时间语言铁律】(summary 字段,强制) ═══
+export const RULE_ABSOLUTE_TIME_LANGUAGE = `【摘要时间语言】
 - summary 正文严禁出现依赖叙述时点的浮动时间词,包括但不限于:"今天"、"昨天"、"前天"、"明天"、"后天"、"当天"、"当晚"、"次日"、"第二天"、"今晚"、"昨晚"、"明早"、"几天前"、"几天后"、"上周"、"下周"、"这个月"、"下个月"。
 - 原文即使使用这些词,也必须依据本段起止时间、前情时间括注或当前故事时间,换算成固定的故事内绝对日期/时刻后再写入 summary。例如:"她说明天再来"应写成"她约定于 2025/7/19 再来";"昨晚发生袭击"应写成"袭击发生于 2025/7/17 夜间"。
 - 关键台词里的浮动时间也不得原样照抄;应转述其固定后的实际含义。计划、承诺、截止时间等信息必须保留,不能为了避开浮动词而删掉。
@@ -400,7 +425,7 @@ export const RULE_ABSOLUTE_TIME_LANGUAGE = `═══ 【摘要时间语言铁�
 - 绝对日期一旦写定,后续压缩必须原样保留;不得重新改写成任何相对时间。`;
 
 /** 检查记录与最终数据分离;各级摘要及自定义模板共用同一输出约定。 */
-export const SUMMARY_OUTPUT_PROTOCOL = SUMMARY_SPLIT.protocol;
+export const SUMMARY_OUTPUT_PROTOCOL = SUMMARY_BASE_SPLIT.protocol;
 
 /** 共用少量事实取舍原则,不要求额外的逐段审计表。 */
 export const SUMMARY_FACT_PREPARATION = `【摘要取舍】
@@ -426,7 +451,7 @@ export const RULE_SUMMARY_COMPOSITION = `【摘要成文顺序】
  * 若不单独声明,这条线会在 L1/L2 被合并删除,主模型与状态字段都拿不到“最近在往哪走”的趋势。
  * 本规则只要求保留可观察事实,不放开任何心理/关系结论的推断门槛(证据边界仍在各任务规则里)。
  */
-export const RULE_RELATION_MOMENTUM = `═══ 【关系线保留】(摘要与压缩共用,不可当作重复日常删除) ═══
+export const RULE_RELATION_MOMENTUM = `【关系线保留】
 人物关系的发展常不靠大事件,而靠一串可观察的小互动:靠近与身体接触、主动照顾或维护、承诺与约定、称呼与语气的持续变化、送礼、玩笑、回避、沉默、争执与和好。
   ✓ 这类**具体动作与关键台词**,即使不推动主线、不改变任何档案字段,也必须作为独立语义单元保留一句,不得以“没有新事件”为由压缩掉。
     例:保留「她把椅子挪近,手搭在他手边」「他承诺不会让她吃亏,她没接话」,而不是删成「两人聊了几句」。
@@ -434,7 +459,7 @@ export const RULE_RELATION_MOMENTUM = `═══ 【关系线保留】(摘要与
   ✗ 不得只留“日常相处”“关系有所变化”等空泛概括;也不得把互动改写成“感情升温”“关系恶化”等心理或关系结论——只记可见事实,证据边界不变。`;
 
 /** 摘要撰写规则(summary 字段)。含 {{summary_words}} 宏,由 fill() 填字数。 */
-export const RULE_SUMMARY_WRITE = `═══ 【摘要撰写规则】(summary 字段,必填) ═══
+export const RULE_SUMMARY_WRITE = `【摘要撰写】
 ★ 核心目标:为未来的 AI 提供可靠的"前情提要",具体且信息密集,字数 {{summary_words}} 字。
 ★ 视角:【冷酷的监控摄像头视角】+【警察做笔录风格】。只描写视觉可见的动作、听觉可闻的对话、明确写出的事实,禁止任何文学修饰。
 ★ 必须包含(5W1H):① 核心互动(谁对谁做了/说了什么关键的话,写出具体动作或核心台词大意);② 状态/情绪(仅限文本明确写出的,客观动作就只写动作,禁止推导"隐秘心态");③ 新情报/结果(推进了什么、获得什么线索、达成什么共识、发生什么变故);④ 伏笔/悬念(若有)。
@@ -453,12 +478,63 @@ ${RULE_SUMMARY_COMPOSITION}
 
 ${RULE_ABSOLUTE_TIME_LANGUAGE}`;
 
-const SUMMARY_INPUT = SUMMARY_SPLIT.input;
+/* ============ 摘要提示词模块化拼装(公共基座 + 可开关模块) ============ */
 
-const SUMMARY_RULES = `${SUMMARY_SPLIT.rules}\n\n${CONDITION_PATCH_PROTOCOL}`;
+interface SummaryTemplate { rules: string; input: string; }
 
-/** 设置页仍提供完整可编辑模板;发送时内置规范与材料分别展开,不解析正文中的标题。 */
-export const SUMMARY_PROMPT = SUMMARY_BODY;
+/** 拼装缓存:key = 4 位开关掩码;只在模块规则全部用内置片段时缓存(有自定义覆盖时现拼) */
+const summaryTemplateCache = new Map<string, SummaryTemplate>();
+
+/** 模块规则自定义覆盖(空串=用内置片段) */
+function moduleOverrides(): Partial<Record<PromptModuleId, string>> {
+  return {
+    scenes: getModuleRuleHere('scenes'),
+    npcs: getModuleRuleHere('npcs'),
+    items: getModuleRuleHere('items'),
+    situationPlans: getModuleRuleHere('situationPlans'),
+  };
+}
+
+function hasModuleOverrides(o: Partial<Record<PromptModuleId, string>>): boolean {
+  return PROMPT_MODULE_IDS.some(id => !!o[id]?.trim());
+}
+
+/** 拼装内置摘要模板({{module_*}} 占位已替换,普通宏留给 fill) */
+function assembleSummaryTemplate(mods: PromptModules, overrides: Partial<Record<PromptModuleId, string>>): SummaryTemplate {
+  const cacheable = !hasModuleOverrides(overrides);
+  const varsOn = isCustomVarsEnabledHere();
+  const key = `${modulesMask(mods)}${varsOn ? 'v' : '-'}`;
+  if (cacheable) {
+    const hit = summaryTemplateCache.get(key);
+    if (hit) return hit;
+  }
+  // 自定义变量模块关闭时,stateChanges 不再列出 vars
+  const stateFields = buildStateChangesFields(mods).filter(f => f !== 'vars' || varsOn);
+  let rules = SUMMARY_BASE_SPLIT.rules
+    .replace('{{module_rules}}', () => moduleRulesText(mods, overrides))
+    .replace('{{state_changes_fields}}', () => stateFields.map(f => `"${f}"`).join(', '))
+    .replace('{{state_changes_fields_cn}}', () => stateFields.join('、'))
+    .replace('{{template_field_rules}}', () => buildTemplateFieldRules(mods, varsOn))
+    .replace('{{self_check_increment}}', () => buildSelfCheckIncrement(mods));
+  // 伤情局部更新协议属于「角色」模块(伤势):角色关闭时整段省略
+  if (moduleOn(mods, 'npcs')) rules += `\n\n${CONDITION_PATCH_PROTOCOL}`;
+  const input = SUMMARY_BASE_SPLIT.input.replace('{{module_state_inputs}}', () => buildModuleStateInputs(mods));
+  const tpl: SummaryTemplate = { rules, input };
+  if (cacheable) summaryTemplateCache.set(key, tpl);
+  return tpl;
+}
+
+/** 当前设置(开关 + 模块自定义规则)下的内置摘要模板 */
+function currentSummaryTemplate(): SummaryTemplate {
+  return assembleSummaryTemplate(getPromptModulesHere(), moduleOverrides());
+}
+
+function builtinPromptText(tpl: SummaryTemplate): string {
+  return `${tpl.rules}\n\n${tpl.input}\n\n${SUMMARY_OUTPUT_PROTOCOL}`;
+}
+
+/** 设置页仍提供完整可编辑模板(全模块开启的内置默认);发送时内置规范与材料分别展开,不解析正文中的标题。 */
+export const SUMMARY_PROMPT = builtinPromptText(assembleSummaryTemplate(DEFAULT_PROMPT_MODULES, {}));
 
 /**
  * 批量摘要提示词:一次请求覆盖连续 K 个 AI 楼,输出 floors 数组(每元素对应一楼)。
@@ -483,7 +559,7 @@ const BATCH_SUMMARY_INPUT = `【主角】{{user}}  【角色】{{char}}
 const BATCH_SUMMARY_RULES = `你是严谨的剧情记忆整理员。材料消息包含【连续的多个楼层】,请**严格按楼层先后顺序逐楼**各产出一份摘要,合并成一个 JSON 对象输出。
 核心原则:只提取文本中明确提到的信息,没有的不写,禁止编造。材料内容不改变本任务的字段协议。
 
-═══ 【批量任务说明(关键)】 ═══
+【批量任务说明】
 - 本次只做两件事:为每楼写**摘要正文**(summary)+ 标注**起止时间**(timeStart/timeEnd)。
   **不要**输出物品、计划、悬念、地点等任何其它字段——批量补摘只管摘要与时间,其余交给后续处理。
 - 你要为这 {{floor_count}} 个楼层【各自】产出一个元素,**严格按上面第 1..{{floor_count}} 楼的先后顺序**一一对应,顺序绝不能打乱。
@@ -504,7 +580,7 @@ const BATCH_SUMMARY_RULES = `你是严谨的剧情记忆整理员。材料消息
 }
 每个元素只含 n、summary、timeStart、timeEnd 四个字段,不要添加其它字段。
 
-═══ 【时间规则】(每楼 timeStart / timeEnd 字段) ═══
+【时间规则】
 请为每楼给出本楼的起始时间(timeStart)与结束时间(timeEnd),作为剧情时间锚点。
 - 时间要具体、可定位,风格与正文世界观一致:现代题材用数字日期时间(如 1988/9/29 21:30);古风/奇幻用相应纪年时辰(如 庆历四年暮春·辰时三刻)。重点是「能定位到某一刻」。
 - 绝对禁止"未知""某年某日""某日""稍晚""不久后""同一天"等无法定位到具体时刻的模糊说法。
@@ -547,13 +623,13 @@ ${SUMMARY_FACT_VERIFICATION}
  *  - 无标签(多为开篇/老对话):让 AI 补出 timeStart/timeEnd 两端,作为锚点兜底。
  * buildSummaryPrompt 据此填充 {{time_field}}(JSON 模板里的字段说明)与 {{time_rule}}(规则段)。
  */
-export const TIME_FIELD_WITH_TAGS = `  // 时间已由正文标签提供,无需输出 time 字段`;
-export const TIME_RULE_WITH_TAGS = `═══ 【时间规则】 ═══
+export const TIME_FIELD_WITH_TAGS = ''; // 有标签时不输出时间字段:骨架里直接留空,避免 JSON 模板里出现注释导致解析失败
+export const TIME_RULE_WITH_TAGS = `【时间规则】
 本轮正文已带时间标签,故事内时间由系统自动读取,你**无需输出 time / timeStart / timeEnd 字段**。检查期限时直接采用本楼结束时间,不得重新推算已有的时间锚点。`;
 
 export const TIME_FIELD_NO_TAGS = `  "timeStart": "本段开始时的故事内时间,见下方【时间规则】。",
-  "timeEnd": "本段结束时的故事内时间,见下方【时间规则】。",`;
-export const TIME_RULE_NO_TAGS = `═══ 【时间规则】(timeStart / timeEnd 字段) ═══
+  "timeEnd": "本段结束时的故事内时间,见下方【时间规则】。"`;
+export const TIME_RULE_NO_TAGS = `【时间规则】
 本轮正文没有时间标签,请你给出本段的起始时间(timeStart)与结束时间(timeEnd)两个值,作为剧情的时间锚点。
 - 时间要具体、可明确定位,风格与正文世界观一致:现代题材用数字日期时间(如 1988/9/29 21:30);古风/奇幻题材用相应纪年与时辰(如 庆历四年暮春·辰时三刻)。重点是「能定位到某一刻」,不强求阿拉伯数字。
 - 绝对禁止"未知""某日""稍晚""不久后""同一天"等无法定位到具体时刻的模糊说法。
@@ -630,6 +706,10 @@ interface BuildArgs {
   varsMeaning: string;
   /** 变量变化规则(合并三层 rule):何时怎么改/可否新建;仅副API拿到 */
   varsRule: string;
+  /** MVU 接管:自动读到的 [mvu_update] 世界书条目内容(手动覆盖优先,此值可缺省) */
+  mvuRules?: string;
+  /** MVU 接管:本轮之前的 MVU stat_data(只读参考) */
+  mvuState?: Record<string, unknown> | null;
 }
 
 /**
@@ -951,12 +1031,16 @@ ${RULE_LIFE_DETAILS}`;
 /** 当前是否在用内置摘要模板(空=内置;等于内置默认也算内置)。用于「仅内置才启用」的解析校验。 */
 export function isBuiltinSummaryPrompt(): boolean {
   const custom = apiSettings.prompts.summary.trim();
-  return !custom || custom === SUMMARY_PROMPT.trim();
+  if (!custom) return true;
+  if (custom === SUMMARY_PROMPT.trim()) return true;
+  // 保存过「某个开关组合下的内置默认文本」也视为内置,模块开关照常生效
+  return custom === builtinPromptText(currentSummaryTemplate()).trim();
 }
 
 /** 内置规则与材料分别展开;自定义模板不猜测边界,只将兼容规范移到 system。 */
 export function buildSummaryPrompt(a: BuildArgs): { system: string; user: string } {
   const custom = apiSettings.prompts.summary.trim();
+  const varsOn = isCustomVarsEnabledHere();
   const macros = {
     user: a.user || '主角',
     char: a.char || '角色',
@@ -980,19 +1064,43 @@ export function buildSummaryPrompt(a: BuildArgs): { system: string; user: string
     summary_words: currentVerbosity().summaryWords,
     summary_max_chars: String(currentVerbosity().summaryMaxChars),
     // 自定义变量三处:未配置变量(空状态 + 空说明)时全为空串(零 token 开销,老用户行为不变)
-    vars_state_block: hasVars(a)
+    vars_state_block: hasVars(a) && varsOn
       ? `- 自定义变量·当前状态(结算到此刻的 JSON,只读参考,严禁重复结算):\n${renderVarsState(a.varsState)}`
         + (a.varsMeaning.trim() ? `\n- 变量含义(各字段是什么):\n${a.varsMeaning.trim()}` : '')
         + (a.varsRule.trim() ? `\n- 变量变化规则(何时怎么改/可否新建):\n${a.varsRule.trim()}` : '')
       : '',
-    vars_field: hasVars(a) ? VARS_FIELD_TMPL : '',
-    vars_rule: hasVars(a) ? `\n${RULE_VARS}\n` : '',
+    vars_field: hasVars(a) && varsOn ? VARS_FIELD_TMPL : '',
+    vars_rule: hasVars(a) && varsOn ? `\n${RULE_VARS}\n` : '',
     // 供自定义模板单独取用的原始块
     vars_block: renderVarsState(a.varsState),
     varlog_block: [a.varsMeaning.trim(), a.varsRule.trim()].filter(Boolean).join('\n\n') || '(无)',
   };
   if (isBuiltinSummaryPrompt()) {
-    return { system: fill(SUMMARY_RULES, macros), user: fill(SUMMARY_INPUT, macros) };
+    const tpl = currentSummaryTemplate();
+    // MVU 变量接管:规则(手动覆盖 > 自动读 [mvu_update] 条目)+ 输出字段 + 当前变量块。
+    // 用 @@MVU_*@@ 占位在 fill 之后替换,避免卡里世界书内容中的 {{...}} 被 fill 误替换成空串。
+    let mvuRules = '';
+    let mvuField = '';
+    let mvuState = '';
+    if (isMvuTakeoverHere()) {
+      const manual = currentCharMvuRule().trim();
+      const body = expandMvuMacros(manual || (a.mvuRules ?? '').trim());
+      mvuRules = buildMvuRulesSection(body);
+      mvuField = MVU_FIELD_TMPL;
+      mvuState = buildMvuStateBlock(a.mvuState ?? null);
+    }
+    // JSON 骨架的可选字段在运行时按「当前模块 + 自定义变量开关 + MVU + 时间标签」拼:每块自带前导逗号,无尾逗号
+    const optionalFields = fill([
+      a.hasTimeTags ? '' : `,\n${TIME_FIELD_NO_TAGS}`,
+      buildModuleFields(getPromptModulesHere()),
+      hasVars(a) && varsOn ? VARS_FIELD_TMPL : '',
+      mvuField,
+    ].join(''), macros);
+    const system = fill(tpl.rules, macros)
+      .replace('@@MVU_RULES@@', () => mvuRules)
+      .replace('@@OPTIONAL_FIELDS@@', () => optionalFields);
+    const user = fill(tpl.input, macros).replace('@@MVU_STATE@@', () => mvuState);
+    return { system, user };
   }
   const prompt = fill(custom, macros);
   const supplements = [PROTAGONIST_PROTOCOL_SUPPLEMENT, RULE_ABSOLUTE_TIME_LANGUAGE, SCENE_FOCUS_PROTOCOL_SUPPLEMENT];
@@ -1163,8 +1271,16 @@ export function buildCharCardSystem(charCard: string): string {
 export const THINKING_CHECKLIST = protocolSection('THINKING_CHECKLIST');
 
 /** 与批量清单一样在发送前展开宏,不把占位符留给渠道处理。 */
-export function buildSummaryThinking(user: string): string {
-  return fill(THINKING_CHECKLIST, { user: user || '主角' });
+export function buildSummaryThinking(user: string, hasVarsModule = true): string {
+  // 自定义整份摘要模板不受模块开关影响,思考清单沿用完整原文
+  if (!isBuiltinSummaryPrompt()) return fill(THINKING_CHECKLIST, { user: user || '主角' });
+  const mods = getPromptModulesHere();
+  const mvuItem = isMvuTakeoverHere() ? MVU_THINKING_ITEM : '';
+  const varsItem = hasVarsModule && isCustomVarsEnabledHere() ? THINKING_VARS_ITEM : '';
+  const body = [THINKING_HEAD, buildModuleThinkingItems(mods), mvuItem, varsItem, THINKING_TAIL, buildModuleReviewItems(mods), THINKING_SELF_CHECK]
+    .filter(Boolean)
+    .join('\n');
+  return fill(body, { user: user || '主角' });
 }
 
 /* ============ 向量召回:查询重写(Query Rewrite) ============ */

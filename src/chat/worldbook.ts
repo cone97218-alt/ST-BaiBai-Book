@@ -1,0 +1,354 @@
+/**
+ * 初始化模式用:读取当前角色绑定的完整世界书(主世界书与附加世界书,含禁用条目)。
+ * 摘要链路只读「被激活的条目」;这里要给 AI 看整本,便于拆分变量规则与剧情字段。
+ */
+import { getContext } from '@/st/context';
+import { ttStoreGet, ttStoreSet } from '@/st/tauritavern';
+import type { WorldbookEdit } from './types';
+
+interface ThWorldbook {
+  getCharWorldbookNames?: (name: 'current') => { primary?: string | null; additional?: string[] } | null;
+  getGlobalWorldbookNames?: () => string[];
+  getChatWorldbookName?: (name: 'current') => string | null;
+  getWorldbook?: (name: string) => Promise<unknown[]> | unknown[];
+  updateWorldbookWith?: (name: string, updater: (wb: unknown[]) => unknown[], options?: unknown) => Promise<unknown> | unknown;
+  replaceWorldbook?: (name: string, worldbook: unknown[], options?: unknown) => Promise<unknown> | unknown;
+}
+
+export interface WorldbookEntry {
+  world: string;
+  name: string;
+  enabled: boolean;
+  content: string;
+}
+
+export interface WorldbookDump {
+  worlds: string[];
+  entries: WorldbookEntry[];
+  error?: string;
+}
+
+function getTh(): ThWorldbook | null {
+  const th = (window as unknown as { TavernHelper?: ThWorldbook }).TavernHelper;
+  return th && typeof th === 'object' ? th : null;
+}
+
+/** 只读当前角色绑定的世界书(主世界书 + 附加世界书),不读全局/聊天世界书 */
+function characterWorldbookNames(th: ThWorldbook): string[] {
+  const names: string[] = [];
+  const push = (n: unknown): void => {
+    if (typeof n === 'string' && n.trim()) names.push(n.trim());
+  };
+  try {
+    if (typeof th.getCharWorldbookNames === 'function') {
+      const cw = th.getCharWorldbookNames('current');
+      if (cw && typeof cw === 'object') {
+        push(cw.primary);
+        if (Array.isArray(cw.additional)) cw.additional.forEach(push);
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return [...new Set(names)];
+}
+
+export async function readFullWorldbooks(): Promise<WorldbookDump> {
+  const th = getTh();
+  if (!th || typeof th.getWorldbook !== 'function') {
+    return { worlds: [], entries: [], error: '没检测到酒馆助手的世界书接口,无法读取世界书' };
+  }
+  const worlds = characterWorldbookNames(th);
+  if (!worlds.length) return { worlds: [], entries: [], error: '当前角色没有绑定世界书' };
+  const entries: WorldbookEntry[] = [];
+  for (const world of worlds) {
+    let rawEntries: unknown[] = [];
+    try {
+      rawEntries = (await th.getWorldbook(world)) ?? [];
+    } catch {
+      continue;
+    }
+    for (const raw of rawEntries) {
+      if (!raw || typeof raw !== 'object') continue;
+      const r = raw as Record<string, unknown>;
+      const name = String(r.comment ?? r.name ?? '').trim() || '未命名条目';
+      const content = typeof r.content === 'string' ? r.content.trim() : '';
+      if (!content) continue;
+      entries.push({
+        world,
+        name,
+        enabled: r.enabled !== false && r.disable !== true,
+        content,
+      });
+    }
+  }
+  if (!entries.length) return { worlds, entries: [], error: '启用的世界书里没有可读条目' };
+  return { worlds, entries };
+}
+
+/** 提取世界书里出现过的宏(去重,供初始化提示词提醒 AI 注意) */
+export function collectMacros(entries: WorldbookEntry[]): string[] {
+  const set = new Set<string>();
+  for (const e of entries) {
+    const m = e.content.match(/\{\{[^{}]+\}\}/g);
+    if (m) for (const x of m) set.add(x);
+  }
+  return [...set].slice(0, 80);
+}
+
+/**
+ * 动态宏/随机宏/会改变量的宏:展开值每次不同或有副作用,不能拿来做预览,更不能写回时替换原文。
+ */
+export function isDynamicMacro(macro: string): boolean {
+  const m = String(macro ?? '');
+  // 随机/骰子/时间类:每次结果可能不同
+  if (/\{\{\s*(?:roll|random|rand|pick|dice|d\d+|\d*d\d+(?:[+-]\d+)?|time|date|weekday|isotime|isodate|datetime|idle_duration)\b/i.test(m)) {
+    return true;
+  }
+  // 会改变量的宏:不能调用展开,避免副作用
+  if (/\{\{\s*(?:set|add|inc|dec|delete|push|pop|shift|unshift)(?:global|chat|local|message)?var\b/i.test(m)) {
+    return true;
+  }
+  return false;
+}
+
+/** 宏展开预览:用酒馆的 substituteParams 展开每个宏(截断),供初始化判断是否与已有配置重复;动态/随机宏跳过 */
+export function expandMacrosForPrompt(macros: string[], maxEach = 1200): { macro: string; expanded: string }[] {
+  const sub = getContext()?.substituteParams;
+  if (typeof sub !== 'function') return [];
+  const out: { macro: string; expanded: string }[] = [];
+  for (const macro of macros) {
+    if (isDynamicMacro(macro)) continue;
+    try {
+      const raw = sub(macro);
+      const t = String(raw ?? '').trim();
+      if (!t || t === macro) continue;
+      out.push({ macro, expanded: t.length > maxEach ? `${t.slice(0, maxEach)}…` : t });
+    } catch {
+      /* ignore */
+    }
+  }
+  return out;
+}
+
+/** 把世界书序列化成给 AI 看的纯文本(保留条目名/启用状态/内容) */
+export function formatWorldbooksForPrompt(dump: WorldbookDump): string {
+  const parts: string[] = [];
+  for (const world of dump.worlds) {
+    const list = dump.entries.filter(e => e.world === world);
+    if (!list.length) continue;
+    parts.push(`【世界书:${world}】`);
+    for (const e of list) {
+      parts.push(`条目:${e.name}`);
+      parts.push(`状态:${e.enabled ? '启用' : '禁用'}`);
+      parts.push('内容:');
+      parts.push(e.content);
+      parts.push('');
+    }
+  }
+  return parts.join('\n').trim();
+}
+
+/** 当前角色名/主角名(供上下文拼装) */
+export function currentNames(): { user: string; char: string } {
+  const ctx = getContext();
+  return { user: ctx?.name1 || '主角', char: ctx?.name2 || '角色' };
+}
+
+
+/* ============ 世界书改写(初始化结果写回世界书) ============ */
+
+export interface ApplyWorldbookResult {
+  ok: boolean;
+  /** 成功写入的条目数 */
+  applied: number;
+  errors: string[];
+  /** 备份 id(用于撤回/恢复) */
+  backupId?: string;
+  /** 实际成功写入的条目键(世界书::条目) */
+  appliedKeys?: string[];
+}
+
+function entryNames(raw: unknown): string[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const r = raw as Record<string, unknown>;
+  return [String(r.comment ?? '').trim(), String(r.name ?? '').trim()].filter(Boolean);
+}
+
+function backupKey(id: string): string {
+  return `worldbook-backup-${id}`;
+}
+
+function lsBackupKey(id: string): string {
+  const chatId = getContext()?.getCurrentChatId?.() ?? 'default';
+  return `bbs.chat.worldbookBackup.${chatId}.${id}`;
+}
+
+async function saveBackup(id: string, worlds: Record<string, unknown[]>): Promise<void> {
+  const data = { at: Date.now(), worlds };
+  const ok = await ttStoreSet('baibai-book-chat', backupKey(id), data);
+  if (!ok) {
+    try {
+      localStorage.setItem(lsBackupKey(id), JSON.stringify(data));
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+async function readBackup(id: string): Promise<{ worlds?: Record<string, unknown[]> } | null> {
+  const fromTt = await ttStoreGet('baibai-book-chat', backupKey(id));
+  if (fromTt && typeof fromTt === 'object') return fromTt as { worlds?: Record<string, unknown[]> };
+  try {
+    const s = localStorage.getItem(lsBackupKey(id));
+    return s ? JSON.parse(s) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeWorldbook(th: ThWorldbook, world: string, applyTo: (wb: unknown[]) => unknown[]): Promise<void> {
+  if (typeof th.updateWorldbookWith === 'function') {
+    await th.updateWorldbookWith(world, (wb: unknown[]) => applyTo(Array.isArray(wb) ? wb : []));
+    return;
+  }
+  if (typeof th.replaceWorldbook === 'function') {
+    const fresh = (await th.getWorldbook?.(world)) ?? [];
+    await th.replaceWorldbook(world, applyTo(Array.isArray(fresh) ? fresh : []));
+    return;
+  }
+  throw new Error('当前酒馆助手不支持写入世界书');
+}
+
+/**
+ * 把初始化结果里的世界书改写清单写回原世界书。
+ * 只做两种操作:改写条目内容、禁用整条;不删除条目。写入前先备份原条目。
+ */
+export async function applyWorldbookEdits(edits: WorldbookEdit[]): Promise<ApplyWorldbookResult> {
+  const th = getTh();
+  if (!th) return { ok: false, applied: 0, errors: ['没检测到酒馆助手的世界书接口'] };
+  const valid = edits.filter(e => e.world && e.entry && (e.action !== 'rewrite' || e.content.trim()));
+  if (!valid.length) return { ok: false, applied: 0, errors: ['没有可写回的改动'] };
+
+  const byWorld = new Map<string, WorldbookEdit[]>();
+  for (const e of valid) {
+    const list = byWorld.get(e.world) ?? [];
+    list.push(e);
+    byWorld.set(e.world, list);
+  }
+
+  // 先读出涉及到的世界书原文,统一备份
+  const originals: Record<string, unknown[]> = {};
+  for (const world of byWorld.keys()) {
+    try {
+      const wb = (await th.getWorldbook?.(world)) ?? [];
+      originals[world] = Array.isArray(wb) ? wb : [];
+    } catch {
+      originals[world] = [];
+    }
+  }
+  const backupId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  await saveBackup(backupId, originals);
+
+  let applied = 0;
+  const appliedKeys: string[] = [];
+  const errors: string[] = [];
+  for (const [world, list] of byWorld) {
+    const original = originals[world] ?? [];
+    if (!original.length) {
+      errors.push(`${world}: 读取世界书失败或为空`);
+      continue;
+    }
+    const matched = new Set<string>();
+    for (const edit of list) {
+      if (original.some(raw => entryNames(raw).includes(edit.entry))) matched.add(edit.entry);
+      else errors.push(`${world}: 没找到条目「${edit.entry}」`);
+    }
+    if (!matched.size) continue;
+
+    const applyTo = (wb: unknown[]): unknown[] =>
+      wb
+        .map(raw => {
+          if (!raw || typeof raw !== 'object') return raw;
+          const names = entryNames(raw);
+          const hit = list.find(e => matched.has(e.entry) && names.includes(e.entry));
+          if (!hit) return raw;
+          if (hit.action === 'delete') return null;
+          const r = raw as Record<string, unknown>;
+          const next: Record<string, unknown> = { ...r };
+          if (hit.action === 'disable') {
+            next.enabled = false;
+            if (Object.prototype.hasOwnProperty.call(r, 'disable')) next.disable = true;
+          } else {
+            next.content = hit.content;
+          }
+          const origTitle = String(r.comment ?? r.name ?? '').trim();
+          const baseTitle = (hit.newTitle ?? '').trim() || origTitle;
+          const markedTitle = baseTitle.includes('柏宝书') ? baseTitle : `【柏宝书】${baseTitle}`;
+          if (Object.prototype.hasOwnProperty.call(r, 'comment')) next.comment = markedTitle;
+          if (Object.prototype.hasOwnProperty.call(r, 'name')) next.name = markedTitle;
+          if (!Object.prototype.hasOwnProperty.call(r, 'comment') && !Object.prototype.hasOwnProperty.call(r, 'name')) next.name = markedTitle;
+          return next;
+        })
+        .filter(Boolean);
+
+    try {
+      await writeWorldbook(th, world, applyTo);
+      applied += matched.size;
+      for (const name of matched) appliedKeys.push(`${world}::${name}`);
+    } catch (e) {
+      errors.push(`${world}: 写入失败(${e instanceof Error ? e.message : String(e)})`);
+    }
+  }
+  return { ok: errors.length === 0 && applied > 0, applied, errors, backupId, appliedKeys };
+}
+
+/** 撤回世界书写回:按备份恢复指定条目(不传 entries 则恢复备份里的全部条目) */
+export async function restoreWorldbookBackup(
+  backupId: string,
+  entries?: { world: string; entry: string }[],
+): Promise<{ ok: boolean; restored: number; errors: string[] }> {
+  const th = getTh();
+  if (!th) return { ok: false, restored: 0, errors: ['没检测到酒馆助手的世界书接口'] };
+  const backup = await readBackup(backupId);
+  if (!backup?.worlds) return { ok: false, restored: 0, errors: ['找不到备份'] };
+  const want = entries?.length ? entries : null;
+  let restored = 0;
+  const errors: string[] = [];
+  for (const [world, originals] of Object.entries(backup.worlds)) {
+    if (!Array.isArray(originals) || !originals.length) continue;
+    const targets = originals.filter(raw => {
+      if (!want) return true;
+      const names = entryNames(raw);
+      return want.some(w => w.world === world && names.includes(w.entry));
+    });
+    if (!targets.length) continue;
+    try {
+      await writeWorldbook(th, world, wb => {
+        const matched = new Set<unknown>();
+        const next = wb.map(raw => {
+          if (!raw || typeof raw !== 'object') return raw;
+          const names = entryNames(raw);
+          const ru = raw as Record<string, unknown>;
+          const hit = targets.find(orig => {
+            const ro = orig as Record<string, unknown>;
+            if (ru.uid !== undefined && ro.uid !== undefined) return String(ru.uid) === String(ro.uid);
+            return entryNames(orig).some(n => names.includes(n));
+          });
+          if (!hit) return raw;
+          matched.add(hit);
+          return JSON.parse(JSON.stringify(hit));
+        });
+        // 被删除的条目:补回原世界书
+        for (const orig of targets) {
+          if (!matched.has(orig)) next.push(JSON.parse(JSON.stringify(orig)));
+        }
+        return next;
+      });
+      restored += targets.length;
+    } catch (e) {
+      errors.push(`${world}: 恢复失败(${e instanceof Error ? e.message : String(e)})`);
+    }
+  }
+  return { ok: errors.length === 0 && restored > 0, restored, errors };
+}

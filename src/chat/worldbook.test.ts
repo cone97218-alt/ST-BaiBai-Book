@@ -1,0 +1,192 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { applyWorldbookEdits, isDynamicMacro, readFullWorldbooks, restoreWorldbookBackup } from './worldbook';
+
+const mem: Record<string, unknown> = {};
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  delete (globalThis as unknown as { window?: unknown }).window;
+  for (const k of Object.keys(mem)) delete mem[k];
+});
+
+function setupTt(): void {
+  (globalThis as unknown as { window: Record<string, unknown> }).window = {
+    __TAURITAVERN__: {
+      ready: Promise.resolve(),
+      api: {
+        chat: {
+          current: {
+            handle: () => ({
+              store: {
+                getJson: async ({ key }: { key: string }) => mem[key] ?? null,
+                setJson: async ({ key, value }: { key: string; value: unknown }) => {
+                  mem[key] = value;
+                },
+                deleteJson: async ({ key }: { key: string }) => {
+                  delete mem[key];
+                },
+                listKeys: async () => Object.keys(mem),
+              },
+            }),
+          },
+        },
+      },
+    },
+  };
+}
+
+function setupWorldbook(entries: Record<string, unknown>[]): { update: ReturnType<typeof vi.fn> } {
+  const update = vi.fn(async (_name: string, updater: (wb: Record<string, unknown>[]) => Record<string, unknown>[]) => {
+    entries.splice(0, entries.length, ...updater(entries));
+  });
+  const w = (globalThis as unknown as { window: Record<string, unknown> }).window ?? {};
+  w.TavernHelper = {
+    getWorldbook: async (_name: string) => JSON.parse(JSON.stringify(entries)),
+    updateWorldbookWith: update,
+  };
+  (globalThis as unknown as { window: Record<string, unknown> }).window = w;
+  return { update };
+}
+
+describe('applyWorldbookEdits 写回世界书', () => {
+  it('按条目名改写内容与禁用条目,保留其它字段', async () => {
+    setupTt();
+    const entries = [
+      { name: '变量规则', content: '旧规则', enabled: true, uid: 1 },
+      { name: '人物设定', content: '规则 + 剧情', enabled: true, uid: 2 },
+      { name: '无关条目', content: '别动', enabled: true, uid: 3 },
+    ];
+    const { update } = setupWorldbook(entries);
+
+    const res = await applyWorldbookEdits([
+      { world: '书A', entry: '变量规则', action: 'disable', content: '', reason: '已搬走' },
+      { world: '书A', entry: '人物设定', action: 'rewrite', content: '只剩剧情', reason: '删规则段' },
+    ]);
+
+    expect(res.ok).toBe(true);
+    expect(res.applied).toBe(2);
+    expect(res.backupId).toBeTruthy();
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(entries[0]).toMatchObject({ name: '【柏宝书】变量规则', enabled: false, uid: 1 });
+    expect(entries[1]).toMatchObject({ name: '【柏宝书】人物设定', content: '只剩剧情', enabled: true, uid: 2 });
+    expect(entries[2]).toMatchObject({ name: '无关条目', content: '别动' });
+  });
+
+  it('找不到条目时报告错误且不写入', async () => {
+    setupTt();
+    const entries = [{ name: '存在', content: 'x', enabled: true }];
+    const { update } = setupWorldbook(entries);
+
+    const res = await applyWorldbookEdits([
+      { world: '书A', entry: '不存在', action: 'rewrite', content: 'y', reason: '' },
+    ]);
+
+    expect(res.ok).toBe(false);
+    expect(res.applied).toBe(0);
+    expect(res.errors.join('')).toContain('没找到条目');
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('支持删除条目与改标题,撤回时补回被删条目并还原标题', async () => {
+    setupTt();
+    const entries = [
+      { name: '变量规则', content: '规则', enabled: true, uid: 1 },
+      { name: '人物设定', content: '设定', enabled: true, uid: 2 },
+    ];
+    setupWorldbook(entries);
+    const res = await applyWorldbookEdits([
+      { world: '书A', entry: '变量规则', action: 'delete', content: '', reason: '' },
+      { world: '书A', entry: '人物设定', action: 'disable', content: '', newTitle: '已由柏宝书接管:人物设定', reason: '' },
+    ]);
+    expect(res.ok).toBe(true);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ name: '已由柏宝书接管:人物设定', enabled: false, uid: 2 });
+
+    const undo = await restoreWorldbookBackup(res.backupId!, [
+      { world: '书A', entry: '变量规则' },
+      { world: '书A', entry: '人物设定' },
+    ]);
+    expect(undo.ok).toBe(true);
+    expect(entries).toHaveLength(2);
+    expect(entries.find(e => e.uid === 1)).toMatchObject({ name: '变量规则', content: '规则', enabled: true });
+    expect(entries.find(e => e.uid === 2)).toMatchObject({ name: '人物设定', content: '设定', enabled: true });
+  });
+
+  it('按备份撤回写回', async () => {
+    setupTt();
+    const entries = [
+      { name: '变量规则', content: '旧规则', enabled: true, uid: 1 },
+      { name: '人物设定', content: '规则 + 剧情', enabled: true, uid: 2 },
+    ];
+    setupWorldbook(entries);
+    const res = await applyWorldbookEdits([
+      { world: '书A', entry: '变量规则', action: 'disable', content: '', reason: '' },
+      { world: '书A', entry: '人物设定', action: 'rewrite', content: '只剩剧情', reason: '' },
+    ]);
+    expect(res.ok).toBe(true);
+    expect(entries[0].enabled).toBe(false);
+
+    const undo = await restoreWorldbookBackup(res.backupId!, [
+      { world: '书A', entry: '变量规则' },
+      { world: '书A', entry: '人物设定' },
+    ]);
+    expect(undo.ok).toBe(true);
+    expect(undo.restored).toBe(2);
+    expect(entries[0]).toMatchObject({ name: '变量规则', content: '旧规则', enabled: true });
+    expect(entries[1]).toMatchObject({ name: '人物设定', content: '规则 + 剧情', enabled: true });
+  });
+});
+
+describe('readFullWorldbooks 读取范围', () => {
+  it('只读当前角色绑定的世界书,不读全局/聊天世界书', async () => {
+    const books: Record<string, unknown[]> = {
+      角色主书: [{ name: '主条目', content: '主内容', enabled: true }],
+      角色附加书: [{ name: '附加条目', content: '附加内容', enabled: false }],
+      全局书: [{ name: '全局条目', content: '全局内容', enabled: true }],
+      聊天书: [{ name: '聊天条目', content: '聊天内容', enabled: true }],
+    };
+    (globalThis as unknown as { window: Record<string, unknown> }).window = {
+      TavernHelper: {
+        getCharWorldbookNames: () => ({ primary: '角色主书', additional: ['角色附加书'] }),
+        getGlobalWorldbookNames: () => ['全局书'],
+        getChatWorldbookName: () => '聊天书',
+        getWorldbook: async (name: string) => books[name] ?? [],
+      },
+    };
+    const dump = await readFullWorldbooks();
+    expect(dump.worlds).toEqual(['角色主书', '角色附加书']);
+    expect(dump.entries.map(e => e.name)).toEqual(['主条目', '附加条目']);
+    expect(dump.entries[1].enabled).toBe(false);
+  });
+});
+
+
+describe('isDynamicMacro 动态宏识别', () => {
+  it('随机/骰子/时间/改变量宏都识别为动态', () => {
+    for (const m of [
+      '{{roll:1d20}}',
+      '{{roll 1d20}}',
+      '{{d20}}',
+      '{{1d6+2}}',
+      '{{random::a::b}}',
+      '{{pick::a::b}}',
+      '{{time}}',
+      '{{date}}',
+      '{{isotime}}',
+      '{{setvar::x::1}}',
+      '{{addvar::x::1}}',
+      '{{incvar::x}}',
+      '{{decvar::x}}',
+      '{{setglobalvar::x::1}}',
+      '{{deletevar::x}}',
+    ]) {
+      expect(isDynamicMacro(m), m).toBe(true);
+    }
+  });
+
+  it('只读/静态宏不当作动态宏', () => {
+    for (const m of ['{{user}}', '{{char}}', '{{persona}}', '{{description}}', '{{getvar::x}}', '{{getglobalvar::x}}']) {
+      expect(isDynamicMacro(m), m).toBe(false);
+    }
+  });
+});

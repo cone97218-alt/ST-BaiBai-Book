@@ -8,14 +8,28 @@
  */
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
+import Collapsible from '@/components/Collapsible.vue';
 import JsonTreeEditor from '@/components/JsonTreeEditor.vue';
-import { currentCharKey } from '@/api/settings';
+import {
+  apiSettings,
+  currentCharKey,
+  currentCharMvuRule,
+  isImmediateSummaryHere,
+  isMvuMacroExpandHere,
+  isMvuTakeoverHere,
+  setCurrentCharMvuRule,
+  setMvuMacroExpandHere,
+  setImmediateSummaryHere,
+  setMvuTakeoverHere,
+} from '@/api/settings';
+import { cardEngineLabel, collectMvuUpdateEntries, describeMvuBridge, detectMvuStorage, expandMvuMacros, getLastMvuWrite, isCardEngineAvailable, isMvuBridgeAvailable, readCurrentMvuEditable, readLatestMvuStatData, subscribeMvuWrite, writeCurrentMvuEditable, type MvuWriteInfo } from '@/memory/mvuSync';
+import { buildMvuRulesSection, buildMvuStateBlock, MVU_FIELD_TMPL } from '@/memory/promptModules';
 import { mergeTemplates, setVarsRoot } from '@/memory/apply';
 import { refreshInjection } from '@/memory/inject';
 import { derivedMeta, memory, replaceVarsTemplate } from '@/memory/store';
 import type { JsonValue, VarTier } from '@/memory/types';
 import { toast } from '@/st/toast';
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 
 const hasLeaf = computed(() => derivedMeta.hasLeaf);
 // rev 每次重算派生(含切聊天/切角色)自增,借它让「是否有角色」「当前状态」随之刷新
@@ -27,6 +41,157 @@ const TIER_META: Record<VarTier, { label: string; hint: string }> = {
   chat: { label: '聊天', hint: '仅当前聊天' },
 };
 const TIER_ORDER: VarTier[] = ['global', 'char', 'chat'];
+
+/* ============ 页签:自定义变量 / MVU 变量(角色卡级设置) ============ */
+const varTab = ref<'custom' | 'mvu'>(apiSettings.ui.varsTab === 'mvu' ? 'mvu' : 'custom');
+const mvuTakeoverOn = ref(isMvuTakeoverHere());
+const mvuImmediateOn = ref(isImmediateSummaryHere());
+const mvuRuleDraft = ref(currentCharMvuRule());
+const mvuRuleSaved = ref(currentCharMvuRule());
+const mvuMacroOn = ref(isMvuMacroExpandHere());
+/* 上次写回:最近一次 MVU 写回的时间、状态与写入内容 */
+const lastWrite = ref<MvuWriteInfo | null>(getLastMvuWrite());
+let unsubMvuWrite: (() => void) | null = null;
+onMounted(() => {
+  unsubMvuWrite = subscribeMvuWrite(info => { lastWrite.value = info; });
+});
+onUnmounted(() => { unsubMvuWrite?.(); });
+const lastWriteTime = computed(() => {
+  const t = lastWrite.value?.at;
+  if (!t) return '';
+  const d = new Date(t);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+});
+const lastWriteFloors = computed(() => {
+  const w = lastWrite.value;
+  if (!w) return '';
+  const list = w.floors.length ? w.floors : w.updates.map(u => u.floor);
+  return list.length ? list.join('、') + ' 楼' : '';
+});
+const lastWriteText = computed(() => (lastWrite.value?.updates ?? []).map(u => `第 ${u.floor} 楼\n${u.text}`).join('\n\n'));
+
+/* 小铅笔:手动编辑当前 MVU 值(标准 MVU 改 stat_data;卡引擎改本楼变量命令) */
+const mvuEditOpen = ref(false);
+const mvuEditMode = ref<'mvu' | 'card'>('mvu');
+const mvuEditText = ref('');
+const mvuEditErr = ref('');
+function openMvuEdit(): void {
+  const cur = readCurrentMvuEditable();
+  if (!cur) {
+    toast('当前没有可编辑的 MVU 变量(确认已开启接管且本聊天有变量)', 'error');
+    return;
+  }
+  mvuEditMode.value = cur.mode;
+  mvuEditText.value = cur.text;
+  mvuEditErr.value = '';
+  mvuEditOpen.value = true;
+}
+async function saveMvuEdit(): Promise<void> {
+  mvuEditErr.value = '';
+  const res = await writeCurrentMvuEditable(mvuEditText.value);
+  if (!res.ok) {
+    mvuEditErr.value = res.error ?? '保存失败';
+    return;
+  }
+  mvuEditOpen.value = false;
+  toast(mvuEditMode.value === 'card' ? '已写回变量命令并让卡脚本重算' : '已写入当前 MVU 变量', 'success');
+  void refreshMvuPreview();
+}
+
+const mvuPreviewLoading = ref(false);
+const mvuPreview = ref<{
+  manual: boolean;
+  mvuAvailable: boolean;
+  cardEngine: boolean;
+  cardEngineLabel: string;
+  mvuDiag: { self: boolean; parent: boolean; top: boolean; tavernHelper: boolean };
+  storage: 'message' | 'chat' | 'none';
+  entries: { world: string; name: string; enabled: boolean; chars: number }[];
+  assembled: string;
+} | null>(null);
+
+function onMvuTakeoverToggle(): void {
+  setMvuTakeoverHere(mvuTakeoverOn.value);
+  // 接管 MVU 的意义就是新回复落定即摘要并写回变量:开启时自动打开「立即摘要」
+  if (mvuTakeoverOn.value && !mvuImmediateOn.value) {
+    mvuImmediateOn.value = true;
+    setImmediateSummaryHere(true);
+  }
+  void refreshMvuPreview();
+}
+function onMvuMacroToggle(): void {
+  setMvuMacroExpandHere(mvuMacroOn.value);
+  void refreshMvuPreview();
+}
+function onMvuImmediateToggle(): void {
+  setImmediateSummaryHere(mvuImmediateOn.value);
+}
+function saveMvuRule(): void {
+  setCurrentCharMvuRule(mvuRuleDraft.value);
+  mvuRuleSaved.value = currentCharMvuRule();
+  mvuRuleDraft.value = mvuRuleSaved.value;
+  toast(mvuRuleSaved.value ? '已保存该角色的 MVU 变量规则' : '已清空,回落自动读取世界书条目', 'success');
+  void refreshMvuPreview();
+}
+function clearMvuRule(): void {
+  mvuRuleDraft.value = '';
+  saveMvuRule();
+}
+
+/** 预览:自动读到的 [mvu_update] 条目 + 副 API 实际会多读到的 MVU 部分 */
+async function refreshMvuPreview(): Promise<void> {
+  mvuPreviewLoading.value = true;
+  try {
+    const manual = currentCharMvuRule().trim();
+    const entries = await collectMvuUpdateEntries();
+    const rulesBody = expandMvuMacros(manual || entries.map(e => e.content).join('\n\n'));
+    const stat = readLatestMvuStatData();
+    const assembled = [
+      '【副 API 提示词里追加的 MVU 段】',
+      buildMvuRulesSection(rulesBody).trim(),
+      '',
+      '【输出 JSON 多出的字段】',
+      MVU_FIELD_TMPL.replace(/^\n*/, '').trim(),
+      '',
+      '【输入材料里追加的 MVU 当前变量】',
+      buildMvuStateBlock(stat).trim(),
+    ].join('\n');
+    mvuPreview.value = {
+      manual: !!manual,
+      mvuAvailable: isMvuBridgeAvailable(),
+      cardEngine: isCardEngineAvailable(),
+      cardEngineLabel: cardEngineLabel(),
+      mvuDiag: describeMvuBridge(),
+      storage: detectMvuStorage(),
+      entries: entries.map(e => ({ world: e.world, name: e.name, enabled: e.enabled, chars: e.content.length })),
+      assembled,
+    };
+  } catch {
+    mvuPreview.value = null;
+  } finally {
+    mvuPreviewLoading.value = false;
+  }
+}
+
+function switchVarTab(tab: 'custom' | 'mvu'): void {
+  varTab.value = tab;
+  apiSettings.ui.varsTab = tab; // 持久化:切到别的界面再回来仍停在上次页签
+  if (tab === 'mvu') void refreshMvuPreview();
+}
+
+// 切角色/切聊天(rev 自增)时,刷新角色卡级 MVU 设置
+watch(
+  () => derivedMeta.rev,
+  () => {
+    mvuTakeoverOn.value = isMvuTakeoverHere();
+    mvuImmediateOn.value = isImmediateSummaryHere();
+    mvuRuleDraft.value = currentCharMvuRule();
+    mvuRuleSaved.value = currentCharMvuRule();
+    mvuMacroOn.value = isMvuMacroExpandHere();
+    if (varTab.value === 'mvu') void refreshMvuPreview();
+  },
+);
 
 /** 解析成 JSON 对象(根须是对象);失败返回 null。 */
 function parseObj(text: string): Record<string, JsonValue> | null {
@@ -210,7 +375,13 @@ function applyImport() {
 <template>
   <section class="bbs-page">
     <div class="bbs-section-head">
-      <h2 class="bbs-title bbs-title-sub">变量</h2>
+      <div class="bbs-var-head-left">
+        <h2 class="bbs-title bbs-title-sub">变量</h2>
+        <div class="bbs-var-tabs" role="tablist" aria-label="变量类型">
+          <button type="button" role="tab" class="bbs-var-tab" :class="{ 'is-on': varTab === 'custom' }" :aria-selected="varTab === 'custom'" @click="switchVarTab('custom')">自定义变量</button>
+          <button type="button" role="tab" class="bbs-var-tab" :class="{ 'is-on': varTab === 'mvu' }" :aria-selected="varTab === 'mvu'" @click="switchVarTab('mvu')">MVU 变量</button>
+        </div>
+      </div>
       <div class="bbs-var-tools">
         <button class="bbs-add-mini" type="button" :disabled="!hasAnyTemplate" title="导出模板(分享)" @click="openExport">
           <Icon name="upload" />
@@ -222,6 +393,8 @@ function applyImport() {
     </div>
 
     <hr class="bbs-rule" />
+
+    <template v-if="varTab === 'custom'">
 
     <!-- 当前状态 -->
     <div class="bbs-var-blockhead">
@@ -304,6 +477,114 @@ function applyImport() {
     </div>
 
     <!-- 编辑当前值 -->
+    </template>
+
+    <!-- ===== MVU 变量(角色卡级设置:换卡互不影响) ===== -->
+    <div v-else class="bbs-mvu-panel">
+      <div class="bbs-mvu-top">
+        <p class="bbs-modal-hint">按角色卡保存,换卡互不影响。由柏宝书的副 API 顺便更新 MVU 变量,状态栏照常读取。</p>
+        <button class="bbs-mvu-edit" type="button" title="编辑当前 MVU 变量" aria-label="编辑当前 MVU 变量" @click="openMvuEdit">
+          <Icon name="edit" />
+        </button>
+      </div>
+
+      <div class="bbs-mvu-lastwrite" :class="lastWrite ? lastWrite.status : 'none'">
+        <div class="bbs-mvu-lastwrite-head">
+          <span class="bbs-var-sub">上次写回</span>
+          <span class="bbs-mvu-lastwrite-status">{{ lastWrite ? (lastWrite.status === 'updated' ? '已更新' : '无变化') : '暂无记录' }}</span>
+        </div>
+        <template v-if="lastWrite">
+          <p class="bbs-modal-hint">{{ lastWriteFloors || '无改动楼层' }} · {{ lastWriteTime }} · {{ lastWrite.mode === 'card' ? '写回正文变量块' : '写入 MVU 变量' }}</p>
+          <pre v-if="lastWriteText" class="bbs-json-view bbs-mvu-preview-body bbs-mvu-lastwrite-body">{{ lastWriteText }}</pre>
+          <p v-else class="bbs-modal-hint">上次没有产生变量更新。</p>
+        </template>
+        <p v-else class="bbs-modal-hint">摘要完成并写回后会显示在这里。</p>
+      </div>
+
+      <Collapsible :title="'接管设置 · ' + (mvuTakeoverOn ? '已开启' : '未开启')" :open="false">
+        <label class="bbs-mvu-row">
+          <span class="bbs-var-sub">接管 MVU 变量</span>
+          <input v-model="mvuTakeoverOn" type="checkbox" class="bbs-checkbox" @change="onMvuTakeoverToggle" />
+        </label>
+        <p class="bbs-modal-hint">保持 MVU 启用;自行关掉给主模型看的 [mvu_update] 世界书条目。开启会自动打开下面的「立即摘要」。</p>
+        <label class="bbs-mvu-row">
+          <span class="bbs-var-sub">立即摘要</span>
+          <input v-model="mvuImmediateOn" type="checkbox" class="bbs-checkbox" @change="onMvuImmediateToggle" />
+        </label>
+        <p class="bbs-modal-hint">AI 新回复落定就立刻摘要该楼并写回 MVU 变量。</p>
+      </Collapsible>
+
+      <Collapsible :title="'MVU 变量规则 · ' + (mvuRuleSaved ? '已手动填写' : '自动读取世界书')" :open="false">
+        <p class="bbs-modal-hint">留空 = 自动读取该角色当前启用的世界书里名字带 [mvu_update] 的条目;填了就用手动内容替换自动读取。规则只发给副 API,按角色卡保存。</p>
+        <label class="bbs-mvu-row">
+          <span class="bbs-var-sub">展开规则里的酒馆宏</span>
+          <input v-model="mvuMacroOn" type="checkbox" class="bbs-checkbox" @change="onMvuMacroToggle" />
+        </label>
+        <p class="bbs-modal-hint">把规则里的 <code v-pre>{{user}}</code>、<code v-pre>{{getvar::…}}</code> 等宏展开成实际内容再发给副 API;随机宏如 <code v-pre>{{roll:1d20}}</code> 只掷一次。</p>
+        <textarea
+          v-model="mvuRuleDraft"
+          class="bbs-input bbs-modal-textarea bbs-mvu-rule-area"
+          rows="10"
+          placeholder="留空 = 自动读取世界书里的 [mvu_update] 条目;也可以把卡里的变量定义 / 更新规则贴到这里"
+        ></textarea>
+        <div class="bbs-mvu-actions">
+          <button class="bbs-btn bbs-btn-primary bbs-btn-sm" type="button" @click="saveMvuRule">保存规则</button>
+          <button class="bbs-mini-btn" type="button" :disabled="!mvuRuleDraft.trim()" title="清空手动规则,回落自动读取" @click="clearMvuRule">恢复自动读取</button>
+          <span v-if="mvuRuleSaved !== mvuRuleDraft.trim()" class="bbs-modal-hint">有未保存的修改</span>
+        </div>
+      </Collapsible>
+
+      <Collapsible title="提示词预览" :open="false">
+        <p class="bbs-modal-hint">看看副 API 实际会多读到什么:抓到的世界书条目、MVU 规则段、输出字段和当前 MVU 变量。
+          <button class="bbs-mini-btn" type="button" @click="refreshMvuPreview">刷新</button>
+        </p>
+        <div v-if="mvuPreviewLoading" class="bbs-modal-hint">读取中…</div>
+        <template v-else-if="mvuPreview">
+          <p v-if="mvuPreview.cardEngine" class="bbs-modal-hint">检测到角色卡自带变量引擎{{ mvuPreview.cardEngineLabel ? '（' + mvuPreview.cardEngineLabel + '）' : '' }}:接管会把副 API 生成的 &lt;UpdateVariable&gt; 块写回该楼正文,由卡脚本自己结算变量并刷新状态栏。</p>
+          <template v-else>
+            <p v-if="!mvuPreview.mvuAvailable" class="bbs-modal-hint">未检测到 window.Mvu,也没检测到角色卡自带变量引擎:接管暂时用不了,请确认 MVU 或卡脚本已启用。</p>
+            <p v-if="!mvuPreview.mvuAvailable" class="bbs-modal-hint">检测明细:window.Mvu {{ mvuPreview.mvuDiag.self ? '有' : '无' }} / parent {{ mvuPreview.mvuDiag.parent ? '有' : '无' }} / top {{ mvuPreview.mvuDiag.top ? '有' : '无' }} / 酒馆助手变量接口 {{ mvuPreview.mvuDiag.tavernHelper ? '有' : '无' }}</p>
+          </template>
+          <p v-if="mvuPreview.storage === 'chat'" class="bbs-modal-hint">检测到 MVU 变量存在聊天级(整局一份):本接管只用消息级变量(每楼一份),请把 MVU 的变量存储位置改为按消息存储。</p>
+          <p v-else-if="mvuPreview.storage === 'none' && !mvuPreview.mvuAvailable && !mvuPreview.cardEngine" class="bbs-modal-hint">当前聊天没读到 MVU 的 stat_data,也没有 window.Mvu。如果这张卡用的是自带脚本维护自己的变量,请确认脚本已启用;没有可识别的变量引擎时接管无法工作。</p>
+          <p v-else-if="mvuPreview.storage === 'none'" class="bbs-modal-hint">当前聊天还没读到 MVU 变量(可能本聊天尚未初始化 stat_data)。</p>
+          <div v-if="!mvuPreview.manual" class="bbs-mvu-entries">
+            <div class="bbs-mvu-entries-head">抓到的 [mvu_update] 条目 <span class="bbs-mvu-entries-count">共 {{ mvuPreview.entries.length }} 条</span></div>
+            <ul v-if="mvuPreview.entries.length" class="bbs-mvu-entry-list">
+              <li v-for="e in mvuPreview.entries" :key="e.world + '|' + e.name">
+                <span class="bbs-mvu-entry-world">{{ e.world }}</span>
+                <span class="bbs-mvu-entry-name">{{ e.name }}</span>
+                <span class="bbs-mvu-entry-meta">{{ e.enabled ? '启用' : '禁用' }} · {{ e.chars }} 字</span>
+              </li>
+            </ul>
+            <p v-else class="bbs-modal-hint">该角色当前启用的世界书里没找到带 [mvu_update] 标记的条目,可在上面「MVU 变量规则」里手动填写。</p>
+          </div>
+          <pre class="bbs-json-view bbs-mvu-preview-body">{{ mvuPreview.assembled }}</pre>
+        </template>
+        <p v-else class="bbs-modal-hint">点「刷新」加载预览。</p>
+      </Collapsible>
+    </div>
+
+    <ModalMask :open="mvuEditOpen" @close="mvuEditOpen = false">
+      <div class="bbs-modal" role="dialog" aria-modal="true" :aria-label="mvuEditMode === 'card' ? '编辑本楼变量命令' : '编辑当前 MVU 变量'">
+        <header class="bbs-modal-head">
+          <span class="bbs-modal-title">{{ mvuEditMode === 'card' ? '编辑本楼变量命令' : '编辑当前 MVU 变量' }}</span>
+          <button class="bbs-item-act" type="button" title="关闭" @click="mvuEditOpen = false"><Icon name="close" /></button>
+        </header>
+        <p class="bbs-modal-hint">
+          {{ mvuEditMode === 'card'
+            ? '直接改 <UpdateVariable> 里的命令文本,保存后写回正文并让卡脚本重算。'
+            : '直接改该楼 stat_data 的 JSON,保存即写入 MVU 并刷新状态栏;之后重算会以这里的值为准,直到该楼被重新摘要或删叶。' }}
+        </p>
+        <textarea v-model="mvuEditText" class="bbs-input bbs-json-edit bbs-io-area" spellcheck="false"></textarea>
+        <span v-if="mvuEditErr" class="bbs-json-err">{{ mvuEditErr }}</span>
+        <footer class="bbs-modal-foot">
+          <button class="bbs-btn" type="button" @click="mvuEditOpen = false">取消</button>
+          <button class="bbs-btn bbs-btn-primary" type="button" @click="saveMvuEdit">保存</button>
+        </footer>
+      </div>
+    </ModalMask>
+
     <ModalMask :open="editStateOpen" @close="editStateOpen = false">
       <div class="bbs-modal" role="dialog" aria-modal="true" aria-label="编辑当前变量值">
         <header class="bbs-modal-head">
@@ -554,6 +835,183 @@ function applyImport() {
 }
 .bbs-var-savefoot {
   margin-top: 12px;
+}
+.bbs-var-head-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.bbs-var-tabs {
+  display: inline-flex;
+  gap: 4px;
+}
+.bbs-var-tab {
+  padding: 6px 14px;
+  border: 1px solid var(--bbs-line);
+  border-radius: var(--bbs-radius-pill, 999px);
+  background: var(--bbs-surface-2);
+  color: var(--bbs-ink);
+  font-family: var(--bbs-font-sans);
+  font-size: 0.9em;
+  cursor: pointer;
+  transition: background var(--bbs-dur) var(--bbs-ease), color var(--bbs-dur) var(--bbs-ease), border-color var(--bbs-dur) var(--bbs-ease);
+}
+.bbs-var-tab.is-on {
+  background: var(--bbs-accent);
+  border-color: var(--bbs-accent);
+  color: var(--bbs-accent-ink);
+}
+.bbs-mvu-lastwrite {
+  border: 1px solid var(--bbs-line);
+  border-radius: var(--bbs-radius);
+  background: var(--bbs-surface-2);
+  padding: 8px 12px;
+  margin: 6px 0 4px;
+}
+.bbs-mvu-lastwrite-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bbs-mvu-lastwrite-status {
+  font-size: 0.82em;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--bbs-line);
+  opacity: 0.75;
+}
+.bbs-mvu-lastwrite.updated .bbs-mvu-lastwrite-status {
+  border-color: var(--bbs-accent);
+  color: var(--bbs-accent);
+  opacity: 1;
+}
+.bbs-mvu-lastwrite-body {
+  max-height: 180px;
+  overflow: auto;
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.bbs-mvu-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bbs-mvu-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.bbs-mvu-top .bbs-modal-hint {
+  flex: 1;
+  margin: 0;
+}
+.bbs-mvu-edit {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--bbs-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--bbs-ink);
+  cursor: pointer;
+  opacity: 0.75;
+  transition: opacity 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.bbs-mvu-edit:hover {
+  opacity: 1;
+  border-color: var(--bbs-accent);
+  color: var(--bbs-accent);
+}
+.bbs-mvu-panel :deep(.bbs-collapsible) {
+  margin: 0;
+}
+.bbs-mvu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  cursor: pointer;
+}
+.bbs-mvu-rule-area {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 140px;
+  resize: vertical;
+  font-family: var(--bbs-font-sans);
+  line-height: 1.55;
+}
+.bbs-mvu-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0 4px;
+}
+.bbs-mvu-entries {
+  border: 1px solid var(--bbs-line);
+  border-radius: var(--bbs-radius);
+  background: var(--bbs-surface-2);
+  margin: 6px 0 10px;
+  overflow: hidden;
+}
+.bbs-mvu-entries-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--bbs-line);
+  background: var(--bbs-surface);
+  font-weight: 600;
+  font-size: 0.88em;
+}
+.bbs-mvu-entries-count {
+  font-weight: 400;
+  font-size: 0.85em;
+  opacity: 0.55;
+}
+.bbs-mvu-entry-list {
+  list-style: none;
+  margin: 0;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.86em;
+}
+.bbs-mvu-entry-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.bbs-mvu-entry-world {
+  flex: 0 0 auto;
+  opacity: 0.55;
+}
+.bbs-mvu-entry-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bbs-mvu-entry-meta {
+  flex: 0 0 auto;
+  opacity: 0.55;
+  font-size: 0.92em;
+}
+.bbs-mvu-preview-body {
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .bbs-io-area {
   min-height: 200px;

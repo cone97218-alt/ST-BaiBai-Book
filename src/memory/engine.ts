@@ -1,6 +1,6 @@
 import type { ChatMsg } from '@/api/client';
 import { mainApiAvailable, requestCompletion, requestViaMainApi } from '@/api/client';
-import { apiSettings, engineActiveHere, getChannelForTask } from '@/api/settings';
+import { apiSettings, currentCharMvuRule, engineActiveHere, getChannelForTask, getPromptModulesHere, isCustomVarsEnabledHere, isImmediateSummaryHere, isMvuTakeoverHere } from '@/api/settings';
 import type { TaskType } from '@/api/settings';
 import type { STMessage, WorldInfoEntry } from '@/st/context';
 import { getContext, getCheckWorldInfo, getEjsTemplate, setMessageText } from '@/st/context';
@@ -12,6 +12,8 @@ import { clearInjection, refreshInjection, renderHistoryNodes, selectHistoryNode
 import { buildBatchSummaryPrompt, buildBatchThinking, buildCharCardSystem, buildPersonaSystem, buildResummaryPrompt, buildSummaryPrompt, buildSummaryThinking, buildWorldInfoSystem, fmtItemLogInline, isBuiltinSummaryPrompt, JAILBREAK_PROMPT, RESUMMARY_THINKING_CHECKLIST, selectRecentResolvedPlans } from './prompts';
 import { clampToTimeTags, cleanBody, parseTimeRange, syncTimeTagRegex, writeItemLogTag, writeVarLogTag } from './timeTag';
 import { renderSourceHints, type SourceExcerpt } from './sourceHints';
+import { filterDeltaByModules } from './promptModules';
+import { clearMvuManualFlag, collectMvuRulesText, readMvuStatDataBeforeFloor, recomputeMvuFrom, seedMvuFloorIfMissing } from './mvuSync';
 import { memory, recomputeDerived, scheduleLeafFlush } from './store';
 import type { LeafExtra, SummaryDelta } from './types';
 import { scheduleVectorIndex } from './vector';
@@ -280,7 +282,7 @@ function sortWorldInfoEntriesLikeST(entries: WorldInfoEntry[]): WorldInfoEntry[]
  * checkWorldInfo 取不到(旧版/路径变动)→ 降级到 getWorldInfoPrompt(不过滤,但摘要照常带书,不崩)。
  * 无激活条目 / 角色卡无世界书 / 出错 → 返回空串(不影响摘要正常运行)。
  */
-async function fetchWorldInfo(chat: STMessage[], targets: number[], name1: string, name2: string): Promise<string> {
+export async function fetchWorldInfo(chat: STMessage[], targets: number[], name1: string, name2: string): Promise<string> {
   const scanText = buildScanText(chat, targets, name1, name2);
   if (!scanText.length) return '';
   // 变量时点代表楼:取本批**最后一个 target 楼**(= 这段剧情结束时的状态,与「总结这段发生了什么」最匹配)。
@@ -319,7 +321,7 @@ async function fetchWorldInfo(chat: STMessage[], targets: number[], name1: strin
  *   - 群聊(characterId 为空)暂不带——多成员合并逻辑复杂,后续再做。
  * 取不到角色 / 全空 → 返回空串(降级,不影响摘要)。
  */
-function fetchCharCard(): string {
+export function fetchCharCard(): string {
   const ctx = getContext();
   if (!ctx || ctx.groupId) return ''; // 群聊暂不带
   const idx = ctx.characterId;
@@ -348,7 +350,7 @@ function fetchCharCard(): string {
  * 写 summary、判断「NPC 与 user 的互动」时缺一块。带上 persona 补齐这一侧。
  * 群聊同样适用(persona 独立于角色,不按 groupId 早退);未设置 persona / 取不到 → 空串(降级)。
  */
-function fetchUserPersona(): string {
+export function fetchUserPersona(): string {
   const ctx = getContext();
   if (!ctx || typeof ctx.substituteParams !== 'function') return '';
   return ctx.substituteParams('{{persona}}').trim();
@@ -824,6 +826,125 @@ export async function maybeSummarizePrevAi(
 }
 
 /**
+ * 立即摘要(immediateSummary):AI 新回复落定后立刻触发一次该楼摘要。
+ *  - 若已有摘要在飞(例如上一楼还在跑),先等它结束再补;等待期间若又来了更新的 AI 楼,
+ *    放弃本次(新楼落定时会自己触发,且 maybeSummarizePrevAi 永远先补最早缺口)。
+ *  - 最多两轮:先补可能存在的旧缺口,再摘最新楼。
+ */
+/** 立即摘要保护:去掉思考/推理等标签与空白后,正文少于 500 字视为没出完(失败/截断/空回),不触发 */
+const IMMEDIATE_MIN_CHARS = 500;
+/**
+ * 本次生成是否被打断(用户停止/中止 或 出现 API 报错弹窗)。
+ * 只影响「这一次」:不会定时重试;下一次正常开始生成(GENERATION_STARTED)时清零,重新允许立即摘要。
+ */
+let genInterrupted = false;
+const ERROR_TEXT_RE = /(?:^|\n)\s*(?:error|错误|请求失败|request failed|api request failed|too many requests|rate limit|bad gateway|service unavailable|gateway timeout|internal server error)\b|\b(?:429|500|502|503|504)\b[^\n]{0,40}(?:error|too many|rate limit|timeout|failed)/i;
+
+/** 去掉 <think>/<thinking>/<reasoning> 等思考标签块与剩余标签后,统计正文有效字数(去空白) */
+function countMainTextLength(mes: string): number {
+  let t = String(mes ?? '');
+  t = t.replace(/<(think|thinking|reasoning|reflection|analysis)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+  t = t.replace(/<[^>]+>/g, '');
+  return t.replace(/\s+/g, '').length;
+}
+function immediateContentOk(chat: STMessage[], floor: number): boolean {
+  const msg = chat[floor];
+  if (!msg) return false;
+  const raw = String(msg.mes ?? '');
+  // 正文开头像报错文本(如 "429 Too Many Requests" / "Request failed")→ 不摘
+  if (ERROR_TEXT_RE.test(raw.slice(0, 200))) return false;
+  return countMainTextLength(raw) >= IMMEDIATE_MIN_CHARS;
+}
+function generationInterrupted(): boolean {
+  return genInterrupted;
+}
+/** 挂 toastr.error:酒馆的报错弹窗(Request failed 等)出现时记下时间,短时间内不触发立即摘要 */
+function hookErrorToasts(): void {
+  const w = window as unknown as { toastr?: { error?: (...args: unknown[]) => unknown }; __bbsToastrHooked?: boolean };
+  const t = w.toastr;
+  if (!t || typeof t.error !== 'function' || w.__bbsToastrHooked) return;
+  const orig = t.error.bind(t);
+  t.error = (...args: unknown[]) => {
+    genInterrupted = true;
+    return orig(...args);
+  };
+  w.__bbsToastrHooked = true;
+}
+
+/** floor 之前是否已有用户消息:没有则说明它是开场白,不参与立即摘要 */
+function hasUserBefore(chat: STMessage[], floor: number): boolean {
+  for (let i = 0; i < floor; i++) {
+    const m = chat[i];
+    if (m && m.is_user && !m.is_system && !m.extra?.bbs_omit) return true;
+  }
+  return false;
+}
+
+interface FloorSnapshot { chatId: string; msg: STMessage | undefined; swipe: number | undefined; mes: string }
+function takeSnapshot(chat: STMessage[], floor: number): FloorSnapshot {
+  const msg = chat[floor];
+  return { chatId: getContext()?.getCurrentChatId?.() ?? '', msg, swipe: msg?.swipe_id, mes: String(msg?.mes ?? '') };
+}
+/** 触发后到真正发请求前,聊天/楼层/翻页/正文只要有一个变了就放弃(新事件会自己重新触发) */
+function snapshotStillValid(floor: number, snap: FloorSnapshot): boolean {
+  const ctx = getContext();
+  if (!ctx) return false;
+  if ((ctx.getCurrentChatId?.() ?? '') !== snap.chatId) return false;
+  const msg = (ctx.chat ?? [])[floor];
+  return msg === snap.msg && msg?.swipe_id === snap.swipe && String(msg?.mes ?? '') === snap.mes;
+}
+
+export async function summarizeLatestImmediate(floor: number): Promise<void> {
+  const snap = takeSnapshot(getContext()?.chat ?? [], floor);
+  const inflight = currentSummaryPromise();
+  if (inflight) {
+    try { await inflight; } catch { /* runSummary 永不 reject */ }
+  }
+  if (!isImmediateSummaryHere() || !apiSettings.autoSummaryEnabled || !engineActiveHere()) return;
+  const ctx = getContext();
+  if (!ctx?.getCurrentChatId?.()) return;
+  if (!snapshotStillValid(floor, snap)) return;
+  for (let pass = 0; pass < 2; pass++) {
+    const chat = ctx.chat ?? [];
+    if (!snapshotStillValid(floor, snap)) return;
+    if (prevAiFloor(chat, false) !== floor) return; // 期间又来了新楼:交给新楼自己的触发
+    if (!hasUserBefore(chat, floor)) return; // 开场白不立即摘要
+    if (generationInterrupted() || !immediateContentOk(chat, floor)) return; // 中止/报错/过短不摘
+    if (!isAiFloor(chat[floor]) || leafValid(chat[floor])) return;
+    if (busy) return;
+    await maybeSummarizePrevAi(false);
+    if (busy) return;
+  }
+}
+
+/**
+ * 续写(continue)落定后:同一楼层正文变长,旧摘要已过时 → 等当前任务结束后重新摘要该楼。
+ * 已有有效叶子走 regenerateFloor(替换叶子,失败保留旧摘要);还没有叶子则按普通立即摘要补摘。
+ */
+export async function resummarizeAfterContinue(floor: number): Promise<void> {
+  const snap = takeSnapshot(getContext()?.chat ?? [], floor);
+  const inflight = currentSummaryPromise();
+  if (inflight) {
+    try { await inflight; } catch { /* ignore */ }
+  }
+  if (!isImmediateSummaryHere() || !apiSettings.autoSummaryEnabled || !engineActiveHere()) return;
+  const ctx = getContext();
+  if (!ctx?.getCurrentChatId?.()) return;
+  if (!snapshotStillValid(floor, snap)) return;
+  const chat = ctx.chat ?? [];
+  if (prevAiFloor(chat, false) !== floor) return;
+  const msg = chat[floor];
+  if (!isAiFloor(msg)) return;
+  if (generationInterrupted() || !immediateContentOk(chat, floor)) return;
+  if (leafValid(msg)) {
+    if (busy) return;
+    await regenerateFloor(floor);
+  } else {
+    await summarizeLatestImmediate(floor);
+  }
+}
+
+/**
  * 找「上一条已定稿 AI 消息」的索引。
  * skipLastAi=false → 最后一条 AI 楼;skipLastAi=true → 跳过最后一条 AI 楼,取再之前那条。
  * 找不到返回 -1。
@@ -1106,6 +1227,7 @@ function applyLeafForFloor(
     v: 1,
   };
   if (replaceLeaf) invalidateSummaryAncestors(replaceLeaf.id);
+  clearMvuManualFlag(aiFloor); // 新叶子/重摘:清掉手动改值标记,让本楼 mvuUpdate 重新生效
   chat[aiFloor].extra = { ...(chat[aiFloor].extra ?? {}), bbs_leaf: leaf };
   // 叶子正文/摘要已变 → 召回读到的向量内容会变,立即失效召回缓存(防重生成/翻页复用旧召回)。
   invalidateRecallCache();
@@ -1156,7 +1278,22 @@ async function summarizeFloorWork(
   const charCard = fetchCharCard();
   const persona = fetchUserPersona();
 
+  // MVU 接管:自动读到的 [mvu_update] 条目(手动覆盖时不读) + 本轮之前的 MVU stat_data
+  let mvuRules: string | undefined;
+  let mvuState: Record<string, unknown> | null | undefined;
+  if (isMvuTakeoverHere() && isBuiltinSummaryPrompt()) {
+    try {
+      if (!currentCharMvuRule().trim()) mvuRules = await collectMvuRulesText();
+      mvuState = readMvuStatDataBeforeFloor(aiFloor);
+    } catch (e) {
+      console.warn('[柏宝书] 读取 MVU 变量/规则失败(不影响摘要)', e);
+    }
+  }
   const openPlansOrdered = stateBefore.plans.filter(p => p.status === 'open');
+  // 自定义变量:当前状态取本楼之前(不泄漏未来);含义+规则各合并三层
+  const varsMeaning = (['global', 'char', 'chat'] as const).map(t => memory.varTemplates[t].meaning.trim()).filter(Boolean).join('\n\n');
+  const varsRule = (['global', 'char', 'chat'] as const).map(t => memory.varTemplates[t].rule.trim()).filter(Boolean).join('\n\n');
+  const hasVarsModule = isCustomVarsEnabledHere() && (Object.keys(stateBefore.vars).length > 0 || !!varsMeaning || !!varsRule);
   const prompt = buildSummaryPrompt({
     user: ctx.name1,
     char: ctx.name2,
@@ -1179,11 +1316,13 @@ async function summarizeFloorWork(
     hasTimeTags,
     // 自定义变量:当前状态取本楼之前(不泄漏未来);含义+规则各合并三层(副API两段都要)
     varsState: stateBefore.vars,
-    varsMeaning: (['global', 'char', 'chat'] as const).map(t => memory.varTemplates[t].meaning.trim()).filter(Boolean).join('\n\n'),
-    varsRule: (['global', 'char', 'chat'] as const).map(t => memory.varTemplates[t].rule.trim()).filter(Boolean).join('\n\n'),
+    varsMeaning,
+    varsRule,
+    mvuRules,
+    mvuState,
   });
 
-  const checklist = buildSummaryThinking(ctx.name1);
+  const checklist = buildSummaryThinking(ctx.name1, hasVarsModule);
   const messages: ChatMsg[] = [];
   const jb = apiSettings.prompts.jailbreak.trim() || JAILBREAK_PROMPT;
   if (jb) messages.push({ role: 'system', content: jb });
@@ -1206,8 +1345,18 @@ async function summarizeFloorWork(
     return { ...d, summary } as SummaryDelta & { summary: string };
   });
 
-  applyLeafForFloor(chat, aiFloor, delta, stateBefore, options.replaceLeaf, { content, enforce: isBuiltinSummaryPrompt() });
+  // 模块开关:内置模板下,已关闭模块的字段不落盘(自定义整份模板不受影响)
+  const builtinPrompt = isBuiltinSummaryPrompt();
+  const finalDelta = builtinPrompt ? filterDeltaByModules(delta, getPromptModulesHere()) : delta;
+  if (!isCustomVarsEnabledHere()) {
+    // 自定义变量模块关闭:不落盘,stateChanges 里也去掉 vars
+    delete (finalDelta as SummaryDelta).vars;
+    if (Array.isArray(finalDelta.stateChanges)) finalDelta.stateChanges = finalDelta.stateChanges.filter(f => f !== 'vars');
+  }
+  applyLeafForFloor(chat, aiFloor, finalDelta, stateBefore, options.replaceLeaf, { content, enforce: builtinPrompt });
   engineState.lastRunAt = Date.now();
+  // MVU 接管:叶子(含 delta.mvuUpdate)落定后,从本楼起重放并写回 MVU 变量(异步,不阻塞摘要)
+  if (isMvuTakeoverHere() && builtinPrompt) void recomputeMvuFrom(aiFloor);
 
   // 立刻反映到派生与注入;落盘走防抖(隐藏由收尾的 syncWindowHiddenState 统一负责)
   recomputeDerived();
@@ -1867,6 +2016,7 @@ export function bindEngine(): void {
   const es = ctx.eventSource;
   const et = ctx.eventTypes;
 
+  hookErrorToasts();
   normalizeBacklogNotices(ctx.chat ?? []);
   console.log('[柏宝书] bindEngine 执行,监听', et.USER_MESSAGE_RENDERED, et.GENERATION_STARTED);
 
@@ -1883,6 +2033,7 @@ export function bindEngine(): void {
   if (et.GENERATION_STARTED) {
     es.on(et.GENERATION_STARTED, (type?: string, _opts?: unknown, dryRun?: boolean) => {
       if (dryRun) return;
+      genInterrupted = false;
       if (type === 'quiet' || type === 'impersonate' || type === 'continue') return; // 非真实新回复
       const chat = getContext()?.chat ?? [];
       const skipLastAi = shouldSkipLastAiForGeneration(chat, type);
@@ -1892,7 +2043,16 @@ export function bindEngine(): void {
   }
 
   // 以下三事件只让数据/UI 跟随,不主动生成摘要。
-  if (et.MESSAGE_SWIPED) es.on(et.MESSAGE_SWIPED, () => reactToChatMutation());
+  if (et.MESSAGE_SWIPED) es.on(et.MESSAGE_SWIPED, (messageId?: number) => {
+    reactToChatMutation();
+    // MVU 接管:翻页后按新页的叶子重放(变量/正文块跟着当前页走)
+    if (isMvuTakeoverHere()) {
+      const chatNow = getContext()?.chat ?? [];
+      const id = typeof messageId === 'number' && Number.isFinite(messageId) ? messageId : chatNow.length - 1;
+      void seedMvuFloorIfMissing(Math.max(0, id));
+      void recomputeMvuFrom(Math.max(0, id), { skipLeafless: true });
+    }
+  });
   // 编辑消息:先把该楼正文里 <bbs_items> 旁注的改动反向同步回叶子 delta(用户手改物品),
   // 再走通用善后(清坏链/重算/刷新)。延迟一拍确保 ST 已把编辑写回 chat[messageId].mes。
   if (et.MESSAGE_EDITED) {
@@ -1909,7 +2069,33 @@ export function bindEngine(): void {
 
   // AI 新回复落定:不一定会触发摘要(自动摘要关闭 / 它不是「上一条 AI」),
   // 但「未摘要楼层」列表必须跟上新增的 AI 楼,故无条件重算一次派生缓存(不发请求)。
-  if (et.CHARACTER_MESSAGE_RENDERED) es.on(et.CHARACTER_MESSAGE_RENDERED, () => recomputeDerived());
+  if (et.CHARACTER_MESSAGE_RENDERED) es.on(et.CHARACTER_MESSAGE_RENDERED, (messageId?: number, type?: string) => {
+    recomputeDerived();
+    // MVU 接管:新 AI 楼先复制上一楼变量占位,避免摘要写回前状态栏读不到数据
+    if (isMvuTakeoverHere() && typeof messageId === 'number' && Number.isFinite(messageId)) {
+      const chatNow = getContext()?.chat ?? [];
+      if (isAiFloor(chatNow[messageId])) void seedMvuFloorIfMissing(messageId);
+    }
+    // 立即摘要:AI 新回复落定就后台摘要该楼(开场白除外;已摘/非最新楼不触发)
+    if (!isImmediateSummaryHere() || type === 'first_message') return;
+    if (typeof messageId !== 'number' || !Number.isFinite(messageId)) return;
+    const chat = getContext()?.chat ?? [];
+    const msg = chat[messageId];
+    if (!isAiFloor(msg)) return;
+    if (prevAiFloor(chat, false) !== messageId) return; // 只对最新 AI 楼触发
+    if (generationInterrupted() || !immediateContentOk(chat, messageId)) return; // 中止/报错/过短不摘
+    if (type === 'continue' || type === 'regenerate') {
+      // 续写/重新生成都是同一楼正文变了:重摘该楼(替换旧叶子;无旧叶子则补摘)
+      if (hasUserBefore(chat, messageId)) void resummarizeAfterContinue(messageId);
+      return;
+    }
+    if (leafValid(msg)) return;
+    if (!hasUserBefore(chat, messageId)) return; // 开场白不立即摘要
+    void summarizeLatestImmediate(messageId);
+  });
+
+  // 用户手动停止生成:记录时间,短时间内不触发立即摘要
+  if (et.GENERATION_STOPPED) es.on(et.GENERATION_STOPPED, () => { genInterrupted = true; });
 
   if (et.CHAT_CHANGED) {
     es.on(et.CHAT_CHANGED, () => {

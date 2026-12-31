@@ -193,7 +193,7 @@ describe('summary request roles', () => {
     expect(all.filter(m => m.content.includes('<nvwa_standalone_core>'))).toHaveLength(1);
     expect(all[0].content).toContain('<nvwa_standalone_core>');
     const tail = vi.mocked(client.requestViaMainApi).mock.calls[0][0].slice(-3);
-    const thinking = buildSummaryThinking('User');
+    const thinking = buildSummaryThinking('User', false);
     expect(tail).toEqual([
       { role: 'system', content: expect.stringContaining(custom ? '【柏宝书主角档案兼容协议】' : '【物品】') },
       { role: 'user', content: expect.stringContaining('The first response.') },

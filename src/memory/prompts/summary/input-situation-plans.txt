@@ -1,0 +1,6 @@
+- 当前互动局势（上一张局势卡，只读参考——见【互动局势】）：
+{{scenefocus_block}}
+- 未了结的计划/悬念（用编号 p1、p2… 指代）：
+{{plans_block}}
+- 近期已了结的计划/悬念（含了结方式与原因，只读参考；它们已结案，禁止再 plans.add 一遍，也不要 resolve）：
+{{resolved_plans_block}}

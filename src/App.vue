@@ -131,7 +131,7 @@ const windowStyle = computed(() => {
 
             <NavBar v-if="navPlacement === 'top'" placement="top" :narrow="narrowFlag" />
 
-            <main class="bbs-body">
+            <main class="bbs-body" :class="{ 'is-chat': current.id === 'chat' }">
               <Transition name="bbs-page" mode="out-in">
                 <component :is="current.component" :key="current.id" />
               </Transition>

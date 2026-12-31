@@ -1,0 +1,419 @@
+/**
+ * AI 对话:三个模式的提示词与上下文拼装。
+ * 风格约定:简洁、分段清晰、不堆括号、不中英混杂(字段原名除外)。
+ */
+import { apiSettings, currentCharMvuRule, currentCharName, getChannelForTask, getPromptModulesHere, isCurrentChatExcluded, isCustomVarsEnabledHere, isImmediateSummaryHere, isMvuMacroExpandHere, isMvuTakeoverHere } from '@/api/settings';
+import { fetchCharCard, fetchUserPersona, fetchWorldInfo, prevAiFloor } from '@/memory/engine';
+import { buildHistoryInjectionText, buildStateInjectionText } from '@/memory/inject';
+import { extractJsonObject } from '@/memory/json';
+import { cardEngineLabel, collectMvuRulesText, expandMvuMacros, isCardEngineAvailable, isMvuBridgeAvailable, readMvuStatDataBeforeFloor } from '@/memory/mvuSync';
+import { memory } from '@/memory/store';
+import { cleanBody } from '@/memory/timeTag';
+import type { STMessage } from '@/st/context';
+import { getContext } from '@/st/context';
+import { MEMORY_KNOWLEDGE } from './knowledge';
+import { editableSettingsSnapshot } from './settingsPatch';
+import type { ChatMode, InitResult } from './types';
+import { collectMacros, expandMacrosForPrompt, formatWorldbooksForPrompt, isDynamicMacro, readFullWorldbooks } from './worldbook';
+
+/* ============ 内置提示词(可被设置里的覆盖文本替换) ============ */
+
+export const DEFAULT_CHAT_PROMPTS: Record<ChatMode, string> = {
+  free: `你是柏宝书的对话助手,当前在自由对话模式。你负责回答用户关于当前剧情、设定、人物、物品、变量和记忆内容的问题。
+
+你能看到的上下文包括:
+- 角色卡与主角设定
+- 当前激活的世界书条目
+- 当前状态
+- 历史摘要
+- 最近剧情
+- 当前设置(开关、模块、注入项、MVU 状态与渠道)
+
+回答要求:
+- 先读上下文再回答,优先依据上下文里的内容,不要凭空编造
+- 上下文没有写到的,直说不确定或没有记录,可以说明缺少哪类信息
+- 问设定时,尽量指出依据来自哪一块,例如世界书、历史摘要或当前状态
+- 问人物关系、好感、物品位置、计划进度时,以当前状态为准
+- 问过去发生的事时,以历史摘要和最近剧情为准
+- 回答用中文,简洁清楚,可以分点,但不要堆砌格式
+- 只回答问题,不要修改剧情、摘要或记忆数据;如果用户要求修改这些,说明你做不到,并建议到对应页面或模式处理`,
+  correct: `你是柏宝书的对话助手,当前在纠正变量模式。任务:根据用户的要求,重写最新一楼的变量更新命令。
+
+你需要完成的事:
+1. 读懂本楼正文发生了什么
+2. 对照本轮之前的变量和本楼现有命令,找出需要修正的地方
+3. 按变量更新规则生成新的命令,只改需要改的部分,不要动无关字段
+4. 用一两句话说明改了什么、为什么这么改
+
+注意:
+- 路径以本轮之前的变量为基准
+- 变量更新规则优先;用户要求与规则冲突时,按用户要求改,并在说明里指出冲突
+- 只生成变量更新命令,不要改写剧情摘要
+- 没有需要修改的地方时,变量命令留空,并在说明里说明
+- 命令保持原有语法与格式,不要自创命令
+- 数值和对象必须来自本楼正文或用户要求,不要编造;不要重复应用已经生效的改动
+- 变量更新规则里关于在正文末尾输出 <UpdateVariable>...</UpdateVariable>、禁代码块围栏、禁 <status> 等要求,约束的是命令内容本身;你只需要把命令本体写进 JSON 的「变量命令」字段,不要输出标签、围栏、<status> 或正文。如果规则里仍出现与这里冲突的旧说法(例如要求输出标签、只输出变量块、不要输出 JSON),以这里为准
+- 输出使用 JSON 对象,不要使用 Markdown 代码块;除权限说明允许的设置修改块外,不要输出 JSON 以外的内容
+
+输出格式:
+{
+  "说明": "改了什么、为什么",
+  "变量命令": "新的变量更新命令文本"
+}`,
+  init: `你是柏宝书的对话助手,当前在初始化模式。你的任务是把当前角色绑定的完整世界书整理成两部分:写给柏宝书的变量体系,以及写给世界书的清理清单。目标是让世界书只保留剧情与设定,让柏宝书接管变量规则和字段记录:世界书里不再保留更新规则,但柏宝书的变量规则可以保留与剧情重叠的更新要求。
+
+你会看到:
+- 完整世界书:当前角色绑定的世界书条目(主世界书与附加世界书),包含禁用条目;每条有世界书、条目名、状态、内容
+- 当前设置:柏宝书当前的开关、摘要模块、自定义变量模板、MVU 变量规则等
+- 世界书里出现过的宏列表(附展开预览;预览只供参考,宏可能随变量或上下文变化)
+
+先分清两类内容:
+- 变量生成格式与规则:命令语法、输出格式、字段路径、更新时机、限制、示例
+- 与剧情相关的设定:字段是什么、代表什么、取值范围、在什么剧情下变化、依赖哪些上下文、初始值或默认值
+
+工作步骤:
+一、通读与分类
+逐条读完完整世界书,包括禁用条目。给每条条目归类:
+- 纯变量规则:只讲怎么生成或更新变量,不含剧情设定
+- 规则与剧情混合:既有变量规则,又有剧情设定
+- 纯剧情设定:人物、地点、物品、势力、世界观等,与变量规则无关
+- 与变量无关:不涉及变量与状态
+
+二、写给柏宝书
+1. 变量规则:从纯规则条目和混合条目中整理出给副 API 用的 MVU 变量更新规则。
+   - 保留:命令语法、字段路径、更新时机、增量规则、限制和必要示例;即使某条要求与剧情设定重复,也保留——它可能是作者特意强调的,副 API 任务不大,多这一句无妨。
+   - 改写:所有写给主模型正文的输出格式要求,例如「每轮末尾另起一行输出 <UpdateVariable>...</UpdateVariable>」「禁代码块围栏」「禁输出 <status>」「只写本轮变动项」;这些由柏宝书统一处理,不要在变量规则里重复。
+   - 删除:与副 API 的 JSON 输出冲突的要求,例如「只输出变量块」「不要输出其它内容」「必须输出 JSON」;以及让主模型在正文里复述或表演变量的要求。
+   - 建议按「命令语法 / 字段与路径 / 更新时机与增量 / 限制」四段整理;规则文本只写变量更新本身,不要写元话语。
+2. 自定义变量:只有世界书里另有独立的柏宝书自定义变量体系、且当前设置里自定义变量开启或用户要求迁移时才填写。使用 MVU 的 stat_data 时不要填写,结构留空对象、含义和规则留空字符串,也不要在说明里解释原因。
+3. 字段:逐条列出字段路径、含义、是否剧情相关、备注。
+4. 重复内容:对照当前设置,列出与已有配置重复的内容(世界书剧情与变量规则之间的重叠不算重复内容,不要列进来);「说明」保持简短,只写整体处理结果与不确定项,不要复述这些重复点:
+   - 已有的摘要模块:场景、角色、物品、局势计划,以及它们已覆盖的主角档案、角色名册、好感、物品、场景、计划与悬念、生活小档案
+   - 已有的自定义变量模板
+   - 已有的 MVU 变量规则
+   - 世界书里的宏展开后与已有配置重复的内容
+
+三、写给世界书
+清理世界书里的更新规则,剧情内容优先保留:
+- 纯变量规则条目:优先关闭禁用。操作填「禁用」,新内容留空,不要往内容里写「已转移到……」「保持禁用」之类的说明。只有在必须删除才能避免冲突时才用「删除」
+- 规则与剧情混合条目:操作填「改写」,新内容只保留剧情设定,删掉已经搬到柏宝书的更新规则;剧情设定即使和变量规则有重叠也保留
+- 改写时「新内容」必须是改写后的完整条目正文,不是只写删掉或新增的片段;尽量保留原文措辞,只删掉要删的部分,不要润色、扩写或改写剧情
+- 与柏宝书已有配置重复的条目或片段:片段重复就改写删掉该片段;整条都重复就禁用整条
+- 与变量无关的剧情条目:不要动,不要列进世界书改写
+- 宏:所有宏必须原样保留在改写后的新内容里,不要把宏替换成展开后的值(尤其 {{roll:...}} 等随机宏、{{user}}/{{char}} 等名字宏);如果某个宏展开后只是柏宝书已有内容、确实要清理,删掉该宏或禁用整条,并在说明里写明
+- 世界书名称和条目名必须与输入完全一致,不要简写或改写
+- 不要翻译字段名;不确定的不要改,写进说明
+
+四、自检
+- 世界书里不能保留已经搬到柏宝书的更新规则;柏宝书的变量规则允许与世界书的剧情设定重叠,不因重叠而删
+- 世界书改写里只列真正需要改的条目,没改的不要列;同一条目只列一次
+- 字段名保持世界书原样
+- 世界书改写的新内容里,原有宏必须原样保留,不能换成展开后的数字或名字
+- 「新内容」是完整条目正文,不是片段;原文措辞尽量保留
+- 没有写清楚的内容不要编造,留空或写进说明
+
+输出要求:
+- 只输出一个 JSON 对象,不要 Markdown 代码块,不要解释
+- 字符串里的换行写成 \\n,英文双引号写成 \\",保证 JSON 合法
+- 结构如下:
+{
+  "变量规则": "……",
+  "自定义变量": { "结构": {}, "含义": "……", "规则": "……" },
+  "字段": [ { "路径": "……", "含义": "……", "剧情相关": true, "备注": "……" } ],
+  "重复内容": ["……"],
+  "世界书改写": [
+    { "世界书": "……", "条目": "……", "操作": "改写", "新内容": "……", "说明": "……" },
+    { "世界书": "……", "条目": "……", "操作": "禁用", "新内容": "", "说明": "……" },
+    { "世界书": "……", "条目": "……", "操作": "删除", "新内容": "", "说明": "……" }
+  ],
+  "说明": "……"
+}
+- 没有内容的字段留空字符串、空对象或空数组`,
+};
+
+export const SPOILER_GUARD_PROMPT = `【防剧透】
+用户可能还没有玩到后面的剧情。不要在回答或整理结果里主动透露世界书里尚未公开的隐藏身份、真相、结局、反转或秘密。
+初始化时,字段含义、备注、重复内容、说明只写中性的结构与规则;世界书改写只做删规则、去重、禁用或必要删除,不要改写剧情秘密本身,不要新增剧透内容。
+不确定某段是否属于隐藏剧情时,保留原文,不要展开解释。`;
+
+function settingsEditPrompt(): string {
+  const lines = editableSettingsSnapshot().map(s => {
+    const val = typeof s.value === 'boolean' ? (s.value ? '开' : '关') : String(s.value);
+    return `- ${s.key}｜${s.label}｜${s.type}｜当前值:${val}`;
+  });
+  return `【设置修改权限:已开启】
+当用户明确要求修改柏宝书设置时,你可以提出设置修改建议。只能修改下列键,不要编造不存在的键;值必须符合类型;只列出真正要改的项。
+可修改的设置:
+${lines.join('\n')}
+
+输出要求:
+- 先在正文里用一两句话说明要改什么、为什么。
+- 然后在回复末尾附加一个设置修改块:
+<SettingsPatch>
+{"changes":[{"key":"injection.items","value":false,"reason":"关闭物品注入"}]}
+</SettingsPatch>
+- 没有要改的设置时不要输出这个块。
+- 如果当前模式要求只输出 JSON(纠正变量、初始化),把设置修改块放在本次 JSON 之后,不要破坏原来的 JSON;当前模式的本职输出仍按上面的要求。
+- 如果用户要改的设置不在列表里,直接说明不能在对话里改,建议到设置页手动修改。`;
+}
+
+export function systemPromptFor(mode: ChatMode): string {
+  const custom = (apiSettings.chatPrompts?.[mode] ?? '').trim();
+  const base = custom || DEFAULT_CHAT_PROMPTS[mode];
+  const parts = [base, MEMORY_KNOWLEDGE];
+  if (apiSettings.chatSpoilerGuard) parts.push(SPOILER_GUARD_PROMPT);
+  if (apiSettings.chatAllowSettingsEdit) parts.push(settingsEditPrompt());
+  return parts.join('\n\n');
+}
+
+/* ============ 自由对话:上下文 ============ */
+
+function clip(text: string, max: number): string {
+  const t = String(text ?? '').trim();
+  return t.length > max ? `${t.slice(0, max)}…` : t;
+}
+
+function onOff(b: boolean): string {
+  return b ? '开' : '关';
+}
+
+function templateConfigured(tpl: { json: Record<string, unknown>; meaning: string; rule: string } | undefined): boolean {
+  if (!tpl) return false;
+  return Object.keys(tpl.json ?? {}).length > 0 || !!tpl.meaning?.trim() || !!tpl.rule?.trim();
+}
+
+/** 当前柏宝书设置快照(给对话助手看懂现在的开关状态) */
+export function currentSettingsText(includeTemplates = false): string {
+  const mods = getPromptModulesHere();
+  const inj = apiSettings.injection;
+  const tpls = memory.varTemplates;
+  const lines: string[] = ['【当前设置】'];
+  lines.push(`插件总开关: ${onOff(apiSettings.enabled)}; 当前角色: ${currentCharName() ?? '无(群聊或未进入)'}; 当前聊天被排除: ${onOff(isCurrentChatExcluded())}`);
+  lines.push(`自动摘要: ${onOff(apiSettings.autoSummaryEnabled)}; 正文时间标签提示词: ${onOff(apiSettings.timeTagEnabled)}; 仅摘要模式: ${onOff(apiSettings.summaryOnlyMode)}; 摘要档位: ${apiSettings.verbosity === 'concise' ? '精简' : '详细'}`);
+  lines.push(`摘要模块: 场景 ${onOff(mods.scenes)}、角色 ${onOff(mods.npcs)}、物品 ${onOff(mods.items)}、局势计划 ${onOff(mods.situationPlans)}`);
+  lines.push(`自定义变量: ${onOff(isCustomVarsEnabledHere())}; 全局模板 ${templateConfigured(tpls.global) ? '已配置' : '未配置'}、角色模板 ${templateConfigured(tpls.char) ? '已配置' : '未配置'}、聊天模板 ${templateConfigured(tpls.chat) ? '已配置' : '未配置'}`);
+  const mvuEngine = isCardEngineAvailable() ? `角色卡自带引擎(${cardEngineLabel()})` : isMvuBridgeAvailable() ? '标准 MVU' : '未检测到';
+  lines.push(`MVU 接管: ${onOff(isMvuTakeoverHere())}; 立即摘要: ${onOff(isImmediateSummaryHere())}; 变量引擎: ${mvuEngine}; 变量规则: ${currentCharMvuRule().trim() ? '手动填写' : '自动读取世界书 [mvu_update] 条目'}; 规则宏展开: ${onOff(isMvuMacroExpandHere())}`);
+  lines.push(`注入设置(仅摘要模式关闭时生效): 场景信息 ${onOff(inj.scenes)}、互动局势 ${onOff(inj.sceneFocus)}、主角档案 ${onOff(inj.protagonist)}、生活小档案 ${onOff(inj.lifeDetails)}、NPC 名册 ${onOff(inj.npcs)}、好感估计 ${onOff(inj.npcAffinity)}、物品 ${onOff(inj.items)}、历史摘要相对时间 ${onOff(inj.relativeTime)}; 保留最近 ${apiSettings.keepRecent} 条 AI 回复全文`);
+  const pf = { gender: '性别', age: '年龄', identity: '身份', appearance: '外貌', outfit: '着装', condition: '状态' } as const;
+  const nf = { gender: '性别', age: '年龄', title: '身份', relation: '关系', personality: '性格', desc: '外貌', outfit: '着装', condition: '状态', location: '位置' } as const;
+  lines.push(`主角注入字段: ${Object.entries(pf).map(([k, label]) => `${label} ${onOff(!!(inj.protagonistFields as unknown as Record<string, boolean>)[k])}`).join('、')}`);
+  lines.push(`NPC 注入字段: ${Object.entries(nf).map(([k, label]) => `${label} ${onOff(!!(inj.npcFields as unknown as Record<string, boolean>)[k])}`).join('、')}`);
+  lines.push(`向量召回: ${onOff(!!apiSettings.vector?.enabled)}; 世界书渲染模板与宏: ${onOff(apiSettings.renderWorldInfoTemplates)}; 摘要时整本排除的世界书: ${apiSettings.excludedWorldNames.length} 本`);
+  const ch = getChannelForTask('chat');
+  lines.push(`对话渠道: ${ch ? `渠道「${ch.name}」(${ch.model})` : '跟随主 API'}`);
+  const customPrompts = Object.values(apiSettings.prompts ?? {}).filter(v => typeof v === 'string' && v.trim()).length;
+  const customChatPrompts = Object.values(apiSettings.chatPrompts ?? {}).filter(v => typeof v === 'string' && v.trim()).length;
+  lines.push(`提示词覆盖: 摘要与注入自定义 ${customPrompts} 项; 对话提示词自定义 ${customChatPrompts} 项; 排除角色 ${apiSettings.excludedChars.length} 个; 自定义剔除标签 ${apiSettings.customStripTags.length} 个`);
+  lines.push(`对话权限: 防剧透 ${onOff(apiSettings.chatSpoilerGuard)}; 允许助手修改设置 ${onOff(apiSettings.chatAllowSettingsEdit)}`);
+  if (includeTemplates) {
+    const g = formatVarTemplate('全局模板', tpls.global);
+    const c = formatVarTemplate('角色模板', tpls.char);
+    const chT = formatVarTemplate('聊天模板', tpls.chat);
+    if (g) lines.push(g);
+    if (c) lines.push(c);
+    if (chT) lines.push(chT);
+    const manual = currentCharMvuRule().trim();
+    lines.push(`当前 MVU 变量规则: ${manual ? clip(manual, 1500) : '(未手动填写)'}`);
+  }
+  return lines.join('\n');
+}
+
+/** 最近几条剧情的纯文本(供自由对话参考) */
+function recentStoryText(chat: STMessage[], count = 6, perMsgMax = 1500): string {
+  const slice = chat.slice(-count);
+  return slice
+    .map(m => {
+      if (!m) return '';
+      const who = m.is_user ? getContext()?.name1 || '用户' : m.name || getContext()?.name2 || '角色';
+      const body = clip(cleanBody(m.mes), perMsgMax);
+      return body ? `${who}: ${body}` : '';
+    })
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+export async function buildFreeChatSystem(): Promise<string> {
+  const ctx = getContext();
+  const chat = ctx?.chat ?? [];
+  const { user, char } = { user: ctx?.name1 || '主角', char: ctx?.name2 || '角色' };
+  const blocks: string[] = [systemPromptFor('free'), currentSettingsText(false)];
+
+  const charCard = fetchCharCard();
+  if (charCard) blocks.push(`【角色卡】\n${charCard}`);
+  const persona = fetchUserPersona();
+  if (persona) blocks.push(`【主角设定】\n${persona}`);
+
+  try {
+    const indices: number[] = [];
+    for (let i = Math.max(0, chat.length - 8); i < chat.length; i++) indices.push(i);
+    const wi = await fetchWorldInfo(chat, indices, user, char);
+    if (wi.trim()) blocks.push(`【世界书】\n${clip(wi, 12000)}`);
+  } catch {
+    /* 世界书读取失败不影响对话 */
+  }
+
+  const state = buildStateInjectionText();
+  if (state.trim()) blocks.push(`【当前状态】\n${clip(state, 8000)}`);
+  const history = buildHistoryInjectionText();
+  if (history.trim()) blocks.push(`【历史摘要】\n${clip(history, 8000)}`);
+  const recent = recentStoryText(chat);
+  if (recent) blocks.push(`【最近剧情】\n${recent}`);
+
+  if (blocks.length > 1) {
+    blocks.push('以上为当前上下文,只读参考;回答时不要复述这些块本身。');
+  }
+  return blocks.join('\n\n');
+}
+
+/* ============ 纠正模式:上下文 ============ */
+
+export type CorrectionContext =
+  | { ok: true; system: string; floor: number }
+  | { ok: false; error: string };
+
+async function currentMvuRulesText(): Promise<string> {
+  const manual = currentCharMvuRule().trim();
+  const raw = manual || (await collectMvuRulesText().catch(() => ''));
+  return expandMvuMacros(raw).trim();
+}
+
+export async function buildCorrectionSystem(): Promise<CorrectionContext> {
+  const chat = getContext()?.chat ?? [];
+  const floor = prevAiFloor(chat, false);
+  if (floor < 0) return { ok: false, error: '当前聊天还没有 AI 回复' };
+  const msg = chat[floor];
+  if (!msg) return { ok: false, error: '找不到最新 AI 楼' };
+  const body = cleanBody(msg.mes);
+  const stateBefore = readMvuStatDataBeforeFloor(floor);
+  const leaf = (msg.extra as { bbs_leaf?: { delta?: { mvuUpdate?: string } } } | undefined)?.bbs_leaf;
+  const currentCmd = typeof leaf?.delta?.mvuUpdate === 'string' ? leaf.delta.mvuUpdate.trim() : '';
+  const rules = await currentMvuRulesText();
+
+  const blocks: string[] = [systemPromptFor('correct'), currentSettingsText(false)];
+  blocks.push(`【本楼正文】\n${clip(body, 12000) || '(空)'}`);
+  blocks.push(`【本轮之前的变量】\n${stateBefore ? JSON.stringify(stateBefore, null, 2) : '未读到'}`);
+  blocks.push(`【本楼现有命令】\n${currentCmd || '(无)'}`);
+  blocks.push(`【变量更新规则】\n${rules || '(未找到规则,请只按上面的要求输出)'}`);
+  return { ok: true, system: blocks.join('\n\n'), floor };
+}
+
+/* ============ 初始化模式:上下文 ============ */
+
+function formatVarTemplate(label: string, tpl: { json: Record<string, unknown>; meaning: string; rule: string }): string {
+  const hasAny = Object.keys(tpl.json ?? {}).length || tpl.meaning.trim() || tpl.rule.trim();
+  if (!hasAny) return '';
+  const parts: string[] = [`${label}:`];
+  if (Object.keys(tpl.json ?? {}).length) parts.push(`  结构: ${JSON.stringify(tpl.json)}`);
+  if (tpl.meaning.trim()) parts.push(`  含义: ${clip(tpl.meaning, 2000)}`);
+  if (tpl.rule.trim()) parts.push(`  规则: ${clip(tpl.rule, 2000)}`);
+  return parts.join('\n');
+}
+
+function existingConfigText(): string {
+  return currentSettingsText(true);
+}
+
+export type InitContext = { ok: true; system: string } | { ok: false; error: string };
+
+export async function buildInitSystem(): Promise<InitContext> {
+  const dump = await readFullWorldbooks();
+  if (dump.error) return { ok: false, error: dump.error };
+  const macros = collectMacros(dump.entries);
+  const blocks: string[] = [systemPromptFor('init')];
+  blocks.push(`【完整世界书】\n${formatWorldbooksForPrompt(dump)}`);
+  blocks.push(existingConfigText());
+  if (macros.length) {
+    const previews = expandMacrosForPrompt(macros);
+    const lines = macros.map(m => {
+      if (isDynamicMacro(m)) return `${m}\n  动态宏(随机或会改变量),展开值每次不同,写回时必须原样保留`;
+      const hit = previews.find(p => p.macro === m);
+      return hit ? `${m}\n  展开预览: ${hit.expanded}` : `${m}\n  展开预览: 无法展开(可能是变量宏或未注册的宏)`;
+    });
+    blocks.push(`【世界书里出现的宏】\n${lines.join('\n')}`);
+  }
+  return { ok: true, system: blocks.join('\n\n') };
+}
+
+/* ============ 输出解析 ============ */
+
+/** 从模型输出里取出变量更新命令(去掉代码块/外层标签) */
+export function parseCorrectionOutput(raw: string): string {
+  let t = String(raw ?? '').trim();
+  const block = /<UpdateVariable(?:\s[^>]*)?>([\s\S]*?)<\/UpdateVariable\s*>/i.exec(t);
+  if (block) return block[1].trim();
+  const fence = /```[a-zA-Z0-9_-]*\s*([\s\S]*?)```/.exec(t);
+  if (fence) return fence[1].trim();
+  return t;
+}
+
+/** 纠正模式输出:兼容 JSON(说明 + 变量命令)与纯命令文本 */
+export function parseCorrectionResponse(raw: string): { command: string; explanation: string } {
+  const obj = extractJsonObject<Record<string, unknown>>(raw);
+  if (obj) {
+    const command = asString(obj['变量命令'] ?? obj['命令'] ?? obj.mvu_update ?? obj.command);
+    const explanation = asString(obj['说明'] ?? obj['解释'] ?? obj.explanation ?? obj.note);
+    if (command || explanation) return { command, explanation };
+  }
+  return { command: parseCorrectionOutput(raw), explanation: '' };
+}
+
+function asString(v: unknown): string {
+  return typeof v === 'string' ? v.trim() : '';
+}
+function asRecord(v: unknown): Record<string, unknown> {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+export function parseInitOutput(raw: string): InitResult | null {
+  const obj = extractJsonObject<Record<string, unknown>>(raw);
+  if (!obj) return null;
+  const rule = asString(obj['变量规则'] ?? obj.mvu_rules ?? obj.mvuRules);
+  const cvRaw = asRecord(obj['自定义变量'] ?? obj.custom_vars ?? obj.customVars);
+  const cvJson = asRecord(cvRaw['结构'] ?? cvRaw.json ?? cvRaw.structure);
+  const cvMeaning = asString(cvRaw['含义'] ?? cvRaw.meaning);
+  const cvRule = asString(cvRaw['规则'] ?? cvRaw.rule);
+  const vars =
+    Object.keys(cvJson).length || cvMeaning || cvRule
+      ? { json: cvJson, meaning: cvMeaning, rule: cvRule }
+      : null;
+  const fieldsRaw = obj['字段'] ?? obj.fields;
+  const fields = Array.isArray(fieldsRaw)
+    ? fieldsRaw.map(f => {
+        const r = asRecord(f);
+        return {
+          path: asString(r['路径'] ?? r.path),
+          meaning: asString(r['含义'] ?? r.meaning),
+          storyRelated: (r['剧情相关'] ?? r.story_related ?? r.storyRelated) === true,
+          note: asString(r['备注'] ?? r.note),
+        };
+      }).filter(f => f.path || f.meaning)
+    : [];
+  const overlapsRaw = obj['重复内容'] ?? obj.overlaps;
+  const overlaps = Array.isArray(overlapsRaw) ? overlapsRaw.map(x => asString(x)).filter(Boolean) : [];
+  const wbRaw = obj['世界书改写'] ?? obj.worldbook_edits ?? obj.worldbookEdits;
+  const worldbookEdits = Array.isArray(wbRaw)
+    ? wbRaw
+        .map(item => {
+          const r = asRecord(item);
+          const op = asString(r['操作'] ?? r.action);
+          const action: 'rewrite' | 'disable' | 'delete' = /删除|delete/i.test(op)
+            ? 'delete'
+            : /禁用|disable/i.test(op)
+              ? 'disable'
+              : 'rewrite';
+          return {
+            world: asString(r['世界书'] ?? r.world ?? r.book),
+            entry: asString(r['条目'] ?? r.entry ?? r.name),
+            action,
+            content: asString(r['新内容'] ?? r.content ?? r.new_content ?? r.newContent),
+            newTitle: asString(r['新标题'] ?? r.new_title ?? r.newTitle ?? r.title),
+            reason: asString(r['说明'] ?? r.reason ?? r.note),
+          };
+        })
+        .filter(e => e.world && e.entry && (e.action !== 'rewrite' || e.content))
+    : [];
+  const note = asString(obj['说明'] ?? obj.note ?? obj.summary);
+  if (!rule && !vars && !fields.length && !overlaps.length && !worldbookEdits.length && !note) return null;
+  return { rule, vars, fields, overlaps, worldbookEdits, note };
+}
