@@ -205,34 +205,48 @@ describe('historyContentFor(多轮对话历史)', () => {
       ...extra,
     }) as unknown as ChatItem;
 
-  it('初始化结果默认只发极简摘要,不发整份 JSON', () => {
+  it('初始化结果默认发内容级摘要(不是整份 JSON),并带轮次标记', () => {
     const item = initItem();
-    const text = historyContentFor(item);
-    expect(text).toContain('上一轮初始化结果摘要');
-    expect(text).toContain('变量规则: 已生成');
-    expect(text).toContain('字段表: 1 项(a)');
-    expect(text).toContain('世界书改写: 共 2 条');
-    expect(text).toContain('未写回 2 条');
+    const text = historyContentFor(item, { round: 3, totalRounds: 3 });
+    expect(text).toContain('第 3 轮初始化结果摘要 · 上一轮');
+    expect(text).toContain('这是你最近一次初始化输出');
+    expect(text).toContain('变量规则文本');
+    expect(text).toContain('字段表(1 项)');
+    expect(text).toContain('- a: 字段a');
+    expect(text).toContain('世界书改写(共 2 条; 已写回 0 条, 未写回 2 条)');
+    expect(text).toContain('新内容: 只剩剧情');
     expect(text).toContain('处理说明');
-    // 不含完整规则/改写正文
-    expect(text).not.toContain('变量规则文本');
-    expect(text).not.toContain('只剩剧情');
     expect(() => JSON.parse(text)).toThrow();
   });
 
-  it('写回世界书后在摘要里标出已写回的条目与动作', () => {
+  it('更早轮次用精简摘要并标明不是上一轮', () => {
+    const item = initItem();
+    const text = historyContentFor(item, { round: 2, totalRounds: 3 });
+    expect(text).toContain('第 2 轮初始化结果摘要 · 上上轮');
+    expect(text).toContain('这是更早一轮的初始化输出,不是上一轮');
+    expect(text).toContain('字段表: 1 项(a)');
+    expect(text).not.toContain('新内容: 只剩剧情');
+  });
+
+  it('上一轮已写回条目不重复贴新内容', () => {
+    const item = initItem({ worldbookApplied: { '书A::条目1': true } });
+    const text = historyContentFor(item, { round: 3, totalRounds: 3 });
+    expect(text).toContain('书A › 条目1(禁用, 已写回');
+    expect(text).toContain('书A › 条目2(改写, 未写回) 新内容: 只剩剧情');
+  });
+
+  it('写回标记按世界书+条目匹配', () => {
     const item = initItem({ worldbookApplied: { '书A::条目1': true } });
     const text = historyContentFor(item);
-    expect(text).toContain('已写回 1 条(书A › 条目1(禁用))');
-    expect(text).toContain('未写回 1 条(书A › 条目2(改写))');
+    expect(text).toContain('已写回 1 条');
+    expect(text).toContain('未写回 1 条');
   });
 
   it('带入下一轮只附用户勾选的那一块', () => {
     const ruleOnly = initItem({ carryKeys: ['rule'] });
     const t1 = historyContentFor(ruleOnly);
     expect(t1).toContain('用户选择带入下一轮的内容');
-    expect(t1).toContain('变量规则文本');
-    expect(t1).not.toContain('只剩剧情');
+    expect(t1).toContain('变量规则:\n变量规则文本');
     expect(t1).not.toContain('"path"');
 
     const oneEdit = initItem({ carryKeys: ['wb:1'] });

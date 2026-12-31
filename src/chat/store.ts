@@ -472,31 +472,95 @@ function actionLabel(action: WorldbookEdit['action']): string {
   return action === 'delete' ? '删除' : action === 'disable' ? '禁用' : '改写';
 }
 
-/** 初始化结果默认只发一段极简摘要(不发整份 JSON),避免每轮重复消耗大量 token */
-function initHistorySummary(item: ChatItem): string {
+function clipText(text: string, max: number): string {
+  const t = String(text ?? '').trim();
+  return t.length > max ? `${t.slice(0, max)}…` : t;
+}
+
+function roundLabelOf(round?: number, totalRounds?: number): { header: string; isLatest: boolean } {
+  if (!round || !totalRounds) return { header: '【上一轮初始化结果摘要】', isLatest: true };
+  const rel = round === totalRounds ? '上一轮' : round === totalRounds - 1 ? '上上轮' : `更早(第${round}轮)`;
+  return { header: `【第 ${round} 轮初始化结果摘要 · ${rel}】`, isLatest: round === totalRounds };
+}
+
+/**
+ * 初始化结果摘要:
+ * - 默认不发整份 JSON,但给足「能接着改」的内容:变量规则全文、自定义变量、字段含义、世界书改写(已写回/未写回 + 新内容);
+ * - 更早的轮次只给精简摘要,避免多轮累积吃 token;
+ * - 用户勾选「带入下一轮」的块额外附完整内容;
+ * - 摘要头部标明第几轮与相对轮次(上一轮/上上轮/更早),避免模型分不清轮数。
+ */
+function initHistorySummary(item: ChatItem, round?: number, totalRounds?: number): string {
   const init = item.init!;
   const applied = item.worldbookApplied ?? {};
-  const lines: string[] = ['【上一轮初始化结果摘要】'];
-  lines.push(`变量规则: ${init.rule.trim() ? `已生成(${init.rule.length}字)` : '未生成'}`);
-  lines.push(
-    init.vars
-      ? `自定义变量: 已生成(结构 ${Object.keys(init.vars.json ?? {}).length} 项,含义 ${init.vars.meaning.length} 字,规则 ${init.vars.rule.length} 字)`
-      : '自定义变量: 未生成',
-  );
-  const fieldPaths = init.fields.map(f => f.path).filter(Boolean);
-  lines.push(
-    `字段表: ${init.fields.length} 项${fieldPaths.length ? `(${fieldPaths.slice(0, 30).join('、')}${fieldPaths.length > 30 ? '…' : ''})` : ''}`,
-  );
-  if (init.overlaps.length) lines.push(`重复内容: ${init.overlaps.length} 项`);
+  const { header, isLatest } = roundLabelOf(round, totalRounds);
+  const carriedKeys = new Set(item.carryKeys ?? []);
+  const lines: string[] = [header];
+  if (isLatest) lines.push('(这是你最近一次初始化输出;当前用户消息是新一轮)');
+  else lines.push('(这是更早一轮的初始化输出,不是上一轮)');
+
+  if (init.rule.trim()) {
+    if (carriedKeys.has('rule')) lines.push('变量规则: 已生成(完整内容见下方「用户选择带入下一轮的内容」)');
+    else lines.push(`变量规则${item.initApplied?.rule ? '(已写入 MVU 规则)' : ''}:`, clipText(init.rule, isLatest ? 3000 : 400));
+  } else {
+    lines.push('变量规则: 未生成');
+  }
+
+  if (init.vars) {
+    const v = init.vars;
+    if (carriedKeys.has('vars')) lines.push('自定义变量: 已生成(完整内容见下方带入内容)');
+    else if (isLatest) {
+      lines.push(
+        `自定义变量${item.initApplied?.vars ? '(已覆盖模板)' : ''}:`,
+        `结构: ${clipText(JSON.stringify(v.json), 1200)}`,
+        `含义: ${clipText(v.meaning, 800)}`,
+        `规则: ${clipText(v.rule, 800)}`,
+      );
+    } else {
+      lines.push(`自定义变量: 已生成(结构 ${Object.keys(v.json ?? {}).length} 项)`);
+    }
+  } else {
+    lines.push('自定义变量: 未生成');
+  }
+
+  if (init.fields.length) {
+    if (isLatest) {
+      lines.push(`字段表(${init.fields.length} 项):`);
+      for (const f of init.fields) {
+        lines.push(`- ${f.path}: ${clipText(f.meaning, 200)}${f.storyRelated ? ' [剧情相关]' : ''}${f.note ? ` (${clipText(f.note, 120)})` : ''}`);
+      }
+    } else {
+      const paths = init.fields.map(f => f.path).filter(Boolean);
+      lines.push(`字段表: ${init.fields.length} 项(${paths.slice(0, 30).join('、')}${paths.length > 30 ? '…' : ''})`);
+    }
+  } else {
+    lines.push('字段表: 0 项');
+  }
+
+  if (init.overlaps.length) lines.push(`重复内容: ${init.overlaps.length} 项(${init.overlaps.slice(0, 10).map(x => clipText(x, 80)).join('；')})`);
+
   if (init.worldbookEdits.length) {
     const appliedEdits = init.worldbookEdits.filter(e => applied[worldbookEntryKey(e.world, e.entry)]);
     const pendingEdits = init.worldbookEdits.filter(e => !applied[worldbookEntryKey(e.world, e.entry)]);
-    const fmt = (e: WorldbookEdit): string => `${e.world} › ${e.entry}(${actionLabel(e.action)})`;
-    lines.push(
-      `世界书改写: 共 ${init.worldbookEdits.length} 条; 已写回 ${appliedEdits.length} 条${appliedEdits.length ? `(${appliedEdits.slice(0, 20).map(fmt).join('、')}${appliedEdits.length > 20 ? '…' : ''})` : ''}; 未写回 ${pendingEdits.length} 条${pendingEdits.length ? `(${pendingEdits.slice(0, 20).map(fmt).join('、')}${pendingEdits.length > 20 ? '…' : ''})` : ''}`,
-    );
+    lines.push(`世界书改写(共 ${init.worldbookEdits.length} 条; 已写回 ${appliedEdits.length} 条, 未写回 ${pendingEdits.length} 条):`);
+    init.worldbookEdits.forEach((e, idx) => {
+      const done = applied[worldbookEntryKey(e.world, e.entry)];
+      const key = `wb:${idx}`;
+      const tag = done ? '已写回' : '未写回';
+      if (carriedKeys.has(key)) {
+        lines.push(`- ${e.world} › ${e.entry}(${actionLabel(e.action)}, ${tag}) [完整内容见下方带入]`);
+      } else if (done) {
+        lines.push(`- ${e.world} › ${e.entry}(${actionLabel(e.action)}, 已写回, 当前世界书里已是最新内容)`);
+      } else if (isLatest) {
+        lines.push(`- ${e.world} › ${e.entry}(${actionLabel(e.action)}, 未写回) 新内容: ${clipText(e.content, 500)}${e.reason ? ` · 说明: ${clipText(e.reason, 120)}` : ''}`);
+      } else {
+        lines.push(`- ${e.world} › ${e.entry}(${actionLabel(e.action)}, 未写回)`);
+      }
+    });
   }
-  if (init.note.trim()) lines.push(`说明: ${init.note.trim().slice(0, 300)}`);
+
+  if (init.note.trim()) lines.push(`说明: ${clipText(init.note, 300)}`);
+
   if (item.carryKeys?.length) {
     const carried: string[] = [];
     for (const key of item.carryKeys) {
@@ -504,7 +568,7 @@ function initHistorySummary(item: ChatItem): string {
       if (text) carried.push(text);
     }
     if (carried.length) {
-      lines.push('', '【用户选择带入下一轮的内容】', ...carried);
+      lines.push('', '【用户选择带入下一轮的内容(完整)】', ...carried);
     }
   }
   return lines.join('\n');
@@ -543,12 +607,15 @@ function carryContentOf(item: ChatItem, key: string): string {
 
 /**
  * 把一条会话消息还原成发给模型的历史文本。
- * - 初始化:默认只发极简摘要(已写回/未写回状态等),用户点「带入下一轮」的块才附完整内容;
+ * - 初始化:按轮次标号;上一轮给内容级摘要,更早轮次给精简摘要;点「带入下一轮」的块附完整内容;
  * - 纠正:说明 + 命令很小,照常发送;
  * - 普通消息:气泡正文。
  */
-export function historyContentFor(item: ChatItem): string {
-  if (item.init) return initHistorySummary(item);
+export function historyContentFor(
+  item: ChatItem,
+  opts?: { round?: number; totalRounds?: number },
+): string {
+  if (item.init) return initHistorySummary(item, opts?.round, opts?.totalRounds);
   if (item.proposal) {
     return JSON.stringify({ 说明: item.proposal.explanation, 变量命令: item.proposal.command });
   }
@@ -580,10 +647,13 @@ async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
     const { system, floor } = await buildSystemFor(mode, session.worldbookFilter);
     const oldCommand = mode === 'correct' && typeof floor === 'number' ? currentLeafCommand(floor) : '';
     const history = items.slice(0, lastUserIdx + 1);
+    const totalRounds = history.filter(m => m.role === 'user').length;
     const messages: ChatMsg[] = [{ role: 'system', content: system }];
+    let round = 0;
     for (const m of history) {
+      if (m.role === 'user') round += 1;
       if (m.role === 'user' || m.role === 'assistant') {
-        const text = historyContentFor(m);
+        const text = historyContentFor(m, { round, totalRounds });
         if (text) messages.push({ role: m.role, content: text });
       }
     }
@@ -703,8 +773,13 @@ export async function estimateRequestTokens(
 ): Promise<{ total: number; system: number; history: number; error?: string }> {
   const session = activeSession(mode);
   const items = session?.items ?? [];
+  const totalRounds = items.filter(i => i.role === 'user').length;
+  let estRound = 0;
   const historyText = items
-    .map(i => ({ role: i.role, text: historyContentFor(i) }))
+    .map(i => {
+      if (i.role === 'user') estRound += 1;
+      return { role: i.role, text: historyContentFor(i, { round: estRound, totalRounds }) };
+    })
     .filter(i => i.text)
     .map(i => `${i.role === 'user' ? '用户' : '助手'}: ${i.text}`)
     .join('\n');
