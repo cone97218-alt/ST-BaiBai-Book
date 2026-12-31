@@ -423,7 +423,9 @@ async function onUndoWorldbook(item: ChatItem): Promise<void> {
   if (ok) void loadWbOriginals();
 }
 async function copyItem(item: ChatItem): Promise<void> {
-  const text = item.proposal ? item.proposal.command : item.content;
+  await copyText(item.proposal ? item.proposal.command : item.content);
+}
+async function copyText(text: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
     toast('已复制', 'success');
@@ -444,6 +446,10 @@ async function copyItem(item: ChatItem): Promise<void> {
   } catch {
     toast('复制失败', 'error');
   }
+}
+function copyPrompt(key: 'free' | 'correct' | 'init'): void {
+  const cur = (apiSettings.chatPrompts?.[key] ?? '').trim();
+  void copyText(cur ? apiSettings.chatPrompts[key] : DEFAULT_CHAT_PROMPTS[key]);
 }
 
 const editingId = ref('');
@@ -1392,15 +1398,15 @@ watch(
         <div class="bbs-chat-setting-section">
           <div class="bbs-chat-setting-title">模式提示词 <span class="bbs-chat-setting-sub">留空用内置</span></div>
           <label class="bbs-chat-setting-field">
-            <span class="bbs-field-label">自由对话</span>
+            <span class="bbs-field-label bbs-chat-prompt-label">自由对话<button type="button" class="bbs-chat-act" title="复制提示词" @click.prevent.stop="copyPrompt('free')"><Icon name="copy" /></button></span>
             <textarea v-model="apiSettings.chatPrompts.free" class="bbs-chat-prompt" rows="3" :placeholder="DEFAULT_CHAT_PROMPTS.free"></textarea>
           </label>
           <label class="bbs-chat-setting-field">
-            <span class="bbs-field-label">纠正变量</span>
+            <span class="bbs-field-label bbs-chat-prompt-label">纠正变量<button type="button" class="bbs-chat-act" title="复制提示词" @click.prevent.stop="copyPrompt('correct')"><Icon name="copy" /></button></span>
             <textarea v-model="apiSettings.chatPrompts.correct" class="bbs-chat-prompt" rows="5" :placeholder="DEFAULT_CHAT_PROMPTS.correct"></textarea>
           </label>
           <label class="bbs-chat-setting-field">
-            <span class="bbs-field-label">初始化</span>
+            <span class="bbs-field-label bbs-chat-prompt-label">初始化<button type="button" class="bbs-chat-act" title="复制提示词" @click.prevent.stop="copyPrompt('init')"><Icon name="copy" /></button></span>
             <textarea v-model="apiSettings.chatPrompts.init" class="bbs-chat-prompt" rows="6" :placeholder="DEFAULT_CHAT_PROMPTS.init"></textarea>
           </label>
         </div>
@@ -2019,6 +2025,11 @@ watch(
 .bbs-chat-init-block {
   display: flex;
   flex-direction: column;
+}
+.bbs-chat-prompt-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 .bbs-chat-init-progress {
   display: flex;
