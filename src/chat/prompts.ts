@@ -240,7 +240,7 @@ export function currentSettingsText(includeTemplates = false): string {
     if (c) lines.push(c);
     if (chT) lines.push(chT);
     const manual = currentCharMvuRule().trim();
-    lines.push(`当前 MVU 变量规则: ${manual || '(未手动填写)'}`);
+    lines.push(`当前 MVU 变量规则: ${manual ? `已手动填写(${manual.length} 字;完整内容需用户在「上下文」里勾选附加)` : '(未手动填写,自动读取世界书 [mvu_update] 条目)'}`);
   }
   return lines.join('\n');
 }
@@ -347,11 +347,8 @@ export async function buildCorrectionSystem(worldbookFilter?: string[]): Promise
 function formatVarTemplate(label: string, tpl: { json: Record<string, unknown>; meaning: string; rule: string }): string {
   const hasAny = Object.keys(tpl.json ?? {}).length || tpl.meaning.trim() || tpl.rule.trim();
   if (!hasAny) return '';
-  const parts: string[] = [`${label}:`];
-  if (Object.keys(tpl.json ?? {}).length) parts.push(`  结构: ${JSON.stringify(tpl.json)}`);
-  if (tpl.meaning.trim()) parts.push(`  含义: ${tpl.meaning}`);
-  if (tpl.rule.trim()) parts.push(`  规则: ${tpl.rule}`);
-  return parts.join('\n');
+  // 只给索引,不塞全文(避免和上下文附件重复、浪费注意力)
+  return `${label}: 已配置(结构 ${Object.keys(tpl.json ?? {}).length} 项,含义 ${tpl.meaning.length} 字,规则 ${tpl.rule.length} 字;完整内容需用户在「上下文」里勾选附加)`;
 }
 
 function existingConfigText(): string {

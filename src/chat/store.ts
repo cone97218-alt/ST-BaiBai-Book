@@ -574,10 +574,9 @@ function initHistorySummary(item: ChatItem, round?: number, totalRounds?: number
   if (feedback.length) lines.push(...feedback.map(x => `【${x}】`));
 
   if (init.rule.trim()) {
-    if (carriedKeys.has('rule')) lines.push('变量规则: 已生成(完整内容见下方「用户选择带入下一轮的内容」)');
+    if (carriedKeys.has('rule')) lines.push('变量规则: 已生成(完整内容已附在【用户附加的完整资料】中)');
     else if (item.initApplied?.rule) {
-      // 已写进柏宝书设置:不重复贴内容,提示模型去看【当前设置】里的当前规则
-      lines.push('变量规则: 已写入 MVU 变量规则(内容见【当前设置】里的「当前 MVU 变量规则」)');
+      lines.push(`变量规则: 已写入 MVU 变量规则(共 ${init.rule.length} 字;完整内容可在「上下文」里勾选附加)`);
     } else lines.push(`变量规则(未写入设置):`, clipText(init.rule, isLatest ? 3000 : 400));
   } else {
     lines.push('变量规则: 未生成');
@@ -585,9 +584,9 @@ function initHistorySummary(item: ChatItem, round?: number, totalRounds?: number
 
   if (init.vars) {
     const v = init.vars;
-    if (carriedKeys.has('vars')) lines.push('自定义变量: 已生成(完整内容见下方带入内容)');
+    if (carriedKeys.has('vars')) lines.push('自定义变量: 已生成(完整内容已附在【用户附加的完整资料】中)');
     else if (item.initApplied?.vars) {
-      lines.push('自定义变量: 已覆盖当前变量模板(结构/含义/规则见【当前设置】里的变量模板)');
+      lines.push('自定义变量: 已覆盖当前变量模板(完整内容可在「上下文」里勾选附加)');
     } else if (isLatest) {
       lines.push(
         '自定义变量(未写入设置):',
@@ -627,14 +626,15 @@ function initHistorySummary(item: ChatItem, round?: number, totalRounds?: number
       const key = `wb:${idx}`;
       const tag = done ? '已写回' : '未写回';
       if (carriedKeys.has(key)) {
-        lines.push(`- ${e.world} › ${e.entry}(${actionLabel(e.action)}, ${tag}) [完整内容见下方带入]`);
+        lines.push(`- ${e.world} › ${e.entry}(${actionLabel(e.action)}, ${tag}) [完整内容已附在【用户附加的完整资料】中]`);
       } else if (isLatest) {
-        // 最新一轮:把改了什么、删了什么、新增了什么完整告诉模型
+        // 最新一轮:给 diff(删了什么/加了什么);已写回的不重复贴新内容全文(世界书里已有),未写回的才附全文
         lines.push(`- ${e.world} › ${e.entry}(${actionLabel(e.action)}, ${tag})`);
         if (e.diffRemoved?.length) lines.push(`  删除/被替换掉的内容: ${e.diffRemoved.join(' | ')}`);
         if (e.diffAdded?.length) lines.push(`  新增/改写后的行: ${e.diffAdded.join(' | ')}`);
         if (e.action === 'rewrite' && e.content.trim()) {
-          lines.push(`  改写后的新内容全文:\n${e.content}`);
+          if (done) lines.push('  已写回:新内容全文不重复贴,当前世界书里就是这份最新内容');
+          else lines.push(`  改写后的新内容全文(尚未写回,世界书里还是旧的):\n${e.content}`);
         } else if (e.action === 'delete') {
           lines.push('  (整条删除)');
         } else if (e.action === 'disable') {
@@ -650,14 +650,7 @@ function initHistorySummary(item: ChatItem, round?: number, totalRounds?: number
   if (init.note.trim()) lines.push(`说明: ${clipText(init.note, 300)}`);
 
   if (item.carryKeys?.length) {
-    const carried: string[] = [];
-    for (const key of item.carryKeys) {
-      const text = carryContentOf(item, key);
-      if (text) carried.push(text);
-    }
-    if (carried.length) {
-      lines.push('', '【用户选择带入下一轮的内容(完整)】', ...carried);
-    }
+    lines.push(`(本轮有 ${item.carryKeys.length} 项完整内容已附在【用户附加的完整资料】中)`);
   }
   return lines.join('\n');
 }
@@ -739,8 +732,9 @@ async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
     const oldCommand = mode === 'correct' && typeof floor === 'number' ? currentLeafCommand(floor) : '';
     const history = items.slice(0, lastUserIdx + 1);
     const totalRounds = history.filter(m => m.role === 'user').length;
-    const attachText = await buildAttachmentText(session.attachments);
-    const messages: ChatMsg[] = [{ role: 'system', content: system }];
+    const attachText = await buildSessionAttachmentText(session);
+    const systemWithAttach = attachText ? `${system}\n\n${attachText}` : system;
+    const messages: ChatMsg[] = [{ role: 'system', content: systemWithAttach }];
     let round = 0;
     for (let hi = 0; hi < history.length; hi++) {
       const m = history[hi];
@@ -751,7 +745,6 @@ async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
           let content = text;
           if (m.role === 'user') {
             content = `【第 ${round} 轮用户】\n${text}`;
-            if (attachText && hi === lastUserIdx) content += `\n\n${attachText}`;
           } else if (!m.init) content = `【第 ${round} 轮模型】\n${text}`;
           messages.push({ role: m.role, content });
         }
@@ -874,24 +867,14 @@ export async function estimateRequestTokens(
   const session = activeSession(mode);
   const items = session?.items ?? [];
   const totalRounds = items.filter(i => i.role === 'user').length;
-  const attachText = await buildAttachmentText(session?.attachments);
   let estRound = 0;
-  let lastUserItemIdx = -1;
-  for (let i = items.length - 1; i >= 0; i--) {
-    if (items[i].role === 'user') {
-      lastUserItemIdx = i;
-      break;
-    }
-  }
   const historyText = items
-    .map((i, idx) => {
+    .map(i => {
       if (i.role === 'user') estRound += 1;
       const t = historyContentFor(i, { round: estRound, totalRounds });
       let text = t;
-      if (i.role === 'user' && t) {
-        text = `【第 ${estRound} 轮用户】\n${t}`;
-        if (attachText && idx === lastUserItemIdx) text += `\n\n${attachText}`;
-      } else if (i.role === 'assistant' && !i.init && t) text = `【第 ${estRound} 轮模型】\n${t}`;
+      if (i.role === 'user' && t) text = `【第 ${estRound} 轮用户】\n${t}`;
+      else if (i.role === 'assistant' && !i.init && t) text = `【第 ${estRound} 轮模型】\n${t}`;
       return { role: i.role, text };
     })
     .filter(i => i.text)
@@ -905,6 +888,12 @@ export async function estimateRequestTokens(
   } catch (e) {
     // 上下文构建失败(例如纠正变量时最新楼还没有摘要):记下原因,界面显示「—」而不是误导性的 0
     error = e instanceof Error ? e.message : String(e);
+  }
+  try {
+    const attachText = await buildSessionAttachmentText(session);
+    if (attachText) systemText = systemText ? `${systemText}\n\n${attachText}` : attachText;
+  } catch {
+    /* ignore */
   }
   const est = (t: string) => Math.ceil(new TextEncoder().encode(t).length / 3.35);
   const system = est(systemText);
@@ -1051,11 +1040,19 @@ export async function setSessionWorldbookFilter(mode: ChatMode, keys: string[] |
 }
 
 /** 设置当前会话随消息附加的完整内容键 */
+export function sessionAttachmentsOf(session: ChatSession | null | undefined): string[] {
+  if (!session) return [];
+  if (Array.isArray(session.attachments)) {
+    return session.attachments.filter(k => k === 'mvuRule' || k === 'varTemplates');
+  }
+  // 初始化模式默认附加当前规则与模板(单轮请求没有工具调用,默认带上 AI 才能读到全文)
+  return session.mode === 'init' ? ['mvuRule', 'varTemplates'] : [];
+}
+
 export async function setSessionAttachments(mode: ChatMode, keys: string[]): Promise<void> {
   const session = ensureSession(mode);
   const clean = [...new Set(keys.filter(k => k === 'mvuRule' || k === 'varTemplates'))];
-  if (clean.length) session.attachments = clean;
-  else delete session.attachments;
+  session.attachments = clean;
   session.updatedAt = Date.now();
   await saveChatState();
 }
@@ -1088,6 +1085,40 @@ export async function buildAttachmentText(keys: string[] | undefined): Promise<s
     blocks.push(`【附加内容：自定义变量模板（完整）】\n${all || '(当前没有配置自定义变量模板)'}`);
   }
   return blocks.join('\n\n');
+}
+
+function carryKeyLabel(item: ChatItem, key: string): string {
+  const init = item.init;
+  if (key === 'rule') return '变量规则';
+  if (key === 'vars') return '自定义变量';
+  if (key.startsWith('field:')) {
+    const f = init?.fields[Number(key.slice(6))];
+    return `字段 ${f?.path ?? ''}`.trim();
+  }
+  if (key.startsWith('wb:')) {
+    const e = init?.worldbookEdits[Number(key.slice(3))];
+    return e ? `世界书改写 ${e.world} › ${e.entry}` : '世界书改写';
+  }
+  return key;
+}
+
+/** 拼出本次请求要附带的完整资料块(当前规则/模板 + 各轮勾选的完整块) */
+export async function buildSessionAttachmentText(session: ChatSession | null | undefined): Promise<string> {
+  if (!session) return '';
+  const blocks: string[] = [];
+  const cur = await buildAttachmentText(sessionAttachmentsOf(session));
+  if (cur) blocks.push(cur);
+  let round = 0;
+  for (const item of session.items) {
+    if (item.role === 'user') round += 1;
+    if (item.role === 'assistant' && item.init && item.carryKeys?.length) {
+      for (const key of item.carryKeys) {
+        const text = carryContentOf(item, key);
+        if (text) blocks.push(`【第 ${round} 轮模型 · ${carryKeyLabel(item, key)}】\n${text}`);
+      }
+    }
+  }
+  return blocks.length ? `【用户附加的完整资料】\n${blocks.join('\n\n')}` : '';
 }
 
 export async function clearThread(mode: ChatMode): Promise<void> {

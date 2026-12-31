@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as context from '@/st/context';
 import type { STContext } from '@/st/context';
-import { chatState, deleteMessage, deleteSession, historyContentFor, loadChatState, newSession, saveChatState, setSessionWorldbookFilter, switchSession } from './store';
+import { buildSessionAttachmentText, chatState, deleteMessage, deleteSession, historyContentFor, loadChatState, newSession, saveChatState, setSessionWorldbookFilter, switchSession } from './store';
 import type { ChatItem } from './types';
 
 const memByChat: Record<string, Record<string, unknown>> = {};
@@ -238,12 +238,23 @@ describe('historyContentFor(多轮对话历史)', () => {
     expect(text).toContain('改写后的新内容全文');
   });
 
-  it('已写入设置(规则/变量模板)不重复贴内容,提示去看当前设置', () => {
+  it('已写回的改写不再重复贴新内容全文,只给 diff', () => {
+    const item = initItem({
+      worldbookApplied: { '书A::条目1': true, '书A::条目2': true },
+    });
+    const text = historyContentFor(item, { round: 3, totalRounds: 3 });
+    expect(text).toContain('书A › 条目2(改写, 已写回)');
+    expect(text).toContain('已写回:新内容全文不重复贴');
+    expect(text).not.toContain('改写后的新内容全文');
+  });
+
+  it('已写入设置(规则/变量模板)不重复贴内容,提示去上下文附加', () => {
     const item = initItem({ initApplied: { rule: true, vars: true } });
     const text = historyContentFor(item, { round: 3, totalRounds: 3 });
-    expect(text).toContain('变量规则: 已写入 MVU 变量规则(内容见【当前设置】');
+    expect(text).toContain('变量规则: 已写入 MVU 变量规则(共');
+    expect(text).toContain('完整内容可在「上下文」里勾选附加');
     expect(text).not.toContain('变量规则文本');
-    expect(text).toContain('自定义变量: 已覆盖当前变量模板(结构/含义/规则见【当前设置】');
+    expect(text).toContain('自定义变量: 已覆盖当前变量模板(完整内容可在「上下文」里勾选附加)');
     expect(text).not.toContain('含义: 含义');
   });
 
@@ -254,23 +265,50 @@ describe('historyContentFor(多轮对话历史)', () => {
     expect(text).toContain('未写回 1 条');
   });
 
-  it('带入下一轮只附用户勾选的那一块', () => {
+  it('勾选的完整块放进【用户附加的完整资料】,摘要只留指针', async () => {
     const ruleOnly = initItem({ carryKeys: ['rule'] });
     const t1 = historyContentFor(ruleOnly);
-    expect(t1).toContain('用户选择带入下一轮的内容');
-    expect(t1).toContain('变量规则:\n变量规则文本');
-    expect(t1).not.toContain('"path"');
+    expect(t1).toContain('完整内容已附在【用户附加的完整资料】中');
+    expect(t1).not.toContain('变量规则文本');
+    const s1 = await buildSessionAttachmentText({
+      id: 's',
+      mode: 'init',
+      title: '',
+      items: [{ id: 'u1', role: 'user', content: 'x', at: 1 }, ruleOnly],
+      createdAt: 1,
+      updatedAt: 1,
+      attachments: [],
+    });
+    expect(s1).toContain('【用户附加的完整资料】');
+    expect(s1).toContain('第 1 轮模型 · 变量规则');
+    expect(s1).toContain('变量规则文本');
 
     const oneEdit = initItem({ carryKeys: ['wb:1'] });
-    const t2 = historyContentFor(oneEdit);
-    const carried = t2.split('用户选择带入下一轮的内容')[1] ?? '';
-    expect(carried).toContain('只剩剧情');
-    expect(carried).toContain('条目2');
-    expect(carried).not.toContain('条目1');
-    expect(carried).not.toContain('变量规则文本');
+    const s2 = await buildSessionAttachmentText({
+      id: 's',
+      mode: 'init',
+      title: '',
+      items: [{ id: 'u1', role: 'user', content: 'x', at: 1 }, oneEdit],
+      createdAt: 1,
+      updatedAt: 1,
+      attachments: [],
+    });
+    expect(s2).toContain('只剩剧情');
+    expect(s2).toContain('条目2');
+    expect(s2).not.toContain('条目1');
+    expect(s2).not.toContain('变量规则文本');
 
     const oneField = initItem({ carryKeys: ['field:0'] });
-    expect(historyContentFor(oneField)).toContain('"路径":"a"');
+    const s3 = await buildSessionAttachmentText({
+      id: 's',
+      mode: 'init',
+      title: '',
+      items: [{ id: 'u1', role: 'user', content: 'x', at: 1 }, oneField],
+      createdAt: 1,
+      updatedAt: 1,
+      attachments: [],
+    });
+    expect(s3).toContain('"路径":"a"');
   });
 
   it('纠正结果带说明与命令;普通消息原样返回', () => {

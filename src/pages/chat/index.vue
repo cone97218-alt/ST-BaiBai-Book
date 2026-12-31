@@ -37,7 +37,8 @@ import {
   regenerate,
   sendMessage,
   sessionsForMode,
-  buildAttachmentText,
+  buildSessionAttachmentText,
+  sessionAttachmentsOf,
   setChatMode,
   setItemCarry,
   setSessionAttachments,
@@ -589,41 +590,62 @@ async function onDeleteSession(): Promise<void> {
   await deleteSession(chatState.mode, id);
 }
 
-/* ============ 附加完整内容(输入框上方) ============ */
-const attachOpen = ref(false);
-const attachDraft = reactive<Record<string, boolean>>({});
-const attachPreview = ref('');
-const attachPreviewLoading = ref(false);
-const currentAttachments = computed(() => activeSession(chatState.mode)?.attachments ?? []);
-const attachCount = computed(() => currentAttachments.value.length);
+/* ============ 上下文附件(输入框上方,统一当前资料 + 历史轮次完整块) ============ */
+const ctxOpen = ref(false);
+const ctxPreview = ref('');
+const ctxPreviewLoading = ref(false);
 const ATTACH_OPTIONS = [
   { key: 'mvuRule', label: 'MVU 变量规则（完整）', hint: '当前角色手动填写的规则；没有时附上自动读取的 [mvu_update] 规则' },
   { key: 'varTemplates', label: '自定义变量模板（完整）', hint: '全局 / 角色 / 聊天三层模板的结构、含义、规则' },
 ];
-async function refreshAttachPreview(): Promise<void> {
-  const keys = ATTACH_OPTIONS.map(o => o.key).filter(k => attachDraft[k] === true);
-  attachPreviewLoading.value = true;
+const currentAttachments = computed(() => sessionAttachmentsOf(activeSession(chatState.mode)));
+const attachCount = computed(() =>
+  currentAttachments.value.length + items.value.reduce((n, i) => n + (i.role === 'assistant' ? i.carryKeys?.length ?? 0 : 0), 0),
+);
+const ctxInitItems = computed(() => {
+  const out: { round: number; item: ChatItem }[] = [];
+  let round = 0;
+  for (const it of items.value) {
+    if (it.role === 'user') round += 1;
+    else if (it.role === 'assistant' && it.init) out.push({ round, item: it });
+  }
+  return out.reverse();
+});
+function ctxCurrentOn(key: string): boolean {
+  return currentAttachments.value.includes(key);
+}
+function ctxBlocksOf(item: ChatItem): { key: string; label: string }[] {
+  const init = item.init;
+  if (!init) return [];
+  const out: { key: string; label: string }[] = [];
+  if (init.rule.trim()) out.push({ key: 'rule', label: '变量规则' });
+  if (init.vars) out.push({ key: 'vars', label: '自定义变量模板' });
+  init.fields.forEach((f, i) => out.push({ key: `field:${i}`, label: `字段：${f.path}` }));
+  init.worldbookEdits.forEach((e, i) => out.push({ key: `wb:${i}`, label: `世界书改写：${e.world} › ${e.entry}` }));
+  return out;
+}
+async function refreshCtxPreview(): Promise<void> {
+  ctxPreviewLoading.value = true;
   try {
-    attachPreview.value = await buildAttachmentText(keys);
+    ctxPreview.value = await buildSessionAttachmentText(activeSession(chatState.mode));
   } finally {
-    attachPreviewLoading.value = false;
+    ctxPreviewLoading.value = false;
   }
 }
-function openAttachPicker(): void {
-  attachOpen.value = true;
-  for (const k of Object.keys(attachDraft)) delete attachDraft[k];
-  for (const o of ATTACH_OPTIONS) attachDraft[o.key] = currentAttachments.value.includes(o.key);
-  void refreshAttachPreview();
+function openCtxPanel(): void {
+  ctxOpen.value = true;
+  void refreshCtxPreview();
 }
-function toggleAttach(key: string, checked: boolean): void {
-  attachDraft[key] = checked;
-  void refreshAttachPreview();
+function closeCtxPanel(): void {
+  ctxOpen.value = false;
 }
-async function saveAttachPicker(): Promise<void> {
-  const keys = ATTACH_OPTIONS.map(o => o.key).filter(k => attachDraft[k] === true);
-  await setSessionAttachments(chatState.mode, keys);
-  attachOpen.value = false;
+async function toggleCtxCurrent(key: string, checked: boolean): Promise<void> {
+  const cur = new Set(currentAttachments.value);
+  if (checked) cur.add(key);
+  else cur.delete(key);
+  await setSessionAttachments(chatState.mode, [...cur]);
   scheduleTokenEstimate();
+  void refreshCtxPreview();
 }
 
 /* ============ 带入下一轮(初始化结果按块选择) ============ */
@@ -635,10 +657,8 @@ async function toggleCarry(item: ChatItem, key: string): Promise<void> {
   const next = cur.includes(key) ? cur.filter(k => k !== key) : [...cur, key];
   await setItemCarry(chatState.mode, item.id, next);
   scheduleTokenEstimate();
+  if (ctxOpen.value) void refreshCtxPreview();
 }
-const carriedCount = computed(() =>
-  items.value.reduce((n, i) => n + (i.role === 'assistant' ? i.carryKeys?.length ?? 0 : 0), 0),
-);
 
 /* ============ AI 建议调整世界书范围(弹窗勾选确认,不自动应用) ============ */
 const wbPickModalItem = ref<ChatItem | null>(null);
@@ -868,26 +888,15 @@ watch(
               <div v-if="item.init.rule" class="bbs-chat-init-block">
                 <div class="bbs-chat-init-head">
                   <div class="bbs-chat-init-title">生成格式与规则</div>
-                  <div class="bbs-chat-init-head-acts">
-                    <button
-                      type="button"
-                      class="bbs-chat-carry"
-                      :class="{ 'is-on': isCarried(item, 'rule') }"
-                      title="下一轮把这块完整内容一起发给 AI"
-                      @click="toggleCarry(item, 'rule')"
-                    >
-                      {{ isCarried(item, 'rule') ? '已带入' : '带入下一轮' }}
-                    </button>
-                    <button
-                      v-if="!item.initApplied?.rule && initEditKey !== initKey(item, 'rule')"
-                      type="button"
-                      class="bbs-chat-act"
-                      title="编辑变量规则"
-                      @click="startEditRule(item)"
-                    >
-                      <Icon name="edit" />
-                    </button>
-                  </div>
+                  <button
+                    v-if="!item.initApplied?.rule && initEditKey !== initKey(item, 'rule')"
+                    type="button"
+                    class="bbs-chat-act"
+                    title="编辑变量规则"
+                    @click="startEditRule(item)"
+                  >
+                    <Icon name="edit" />
+                  </button>
                 </div>
                 <template v-if="initEditKey === initKey(item, 'rule')">
                   <textarea v-model="initRuleDraft" class="bbs-chat-init-textarea" rows="8"></textarea>
@@ -918,26 +927,15 @@ watch(
               <div v-if="item.init.vars" class="bbs-chat-init-block">
                 <div class="bbs-chat-init-head">
                   <div class="bbs-chat-init-title">自定义变量</div>
-                  <div class="bbs-chat-init-head-acts">
-                    <button
-                      type="button"
-                      class="bbs-chat-carry"
-                      :class="{ 'is-on': isCarried(item, 'vars') }"
-                      title="下一轮把这块完整内容一起发给 AI"
-                      @click="toggleCarry(item, 'vars')"
-                    >
-                      {{ isCarried(item, 'vars') ? '已带入' : '带入下一轮' }}
-                    </button>
-                    <button
-                      v-if="!item.initApplied?.vars && initEditKey !== initKey(item, 'vars')"
-                      type="button"
-                      class="bbs-chat-act"
-                      title="编辑自定义变量"
-                      @click="startEditVars(item)"
-                    >
-                      <Icon name="edit" />
-                    </button>
-                  </div>
+                  <button
+                    v-if="!item.initApplied?.vars && initEditKey !== initKey(item, 'vars')"
+                    type="button"
+                    class="bbs-chat-act"
+                    title="编辑自定义变量"
+                    @click="startEditVars(item)"
+                  >
+                    <Icon name="edit" />
+                  </button>
                 </div>
                 <template v-if="initEditKey === initKey(item, 'vars')">
                   <label class="bbs-chat-init-field">
@@ -1003,15 +1001,6 @@ watch(
                       {{ e.action === 'disable' ? '禁用' : e.action === 'delete' ? '删除' : '改写' }}
                     </span>
                     <span v-if="isWbApplied(item, e)" class="bbs-chat-applied">已写回</span>
-                    <button
-                      type="button"
-                      class="bbs-chat-carry"
-                      :class="{ 'is-on': isCarried(item, `wb:${i}`) }"
-                      title="下一轮把这条改写完整内容一起发给 AI"
-                      @click="toggleCarry(item, `wb:${i}`)"
-                    >
-                      {{ isCarried(item, `wb:${i}`) ? '已带入' : '带入下一轮' }}
-                    </button>
                     <button
                       v-if="!isWbApplied(item, e) && initEditKey !== initKey(item, `wb:${i}`)"
                       type="button"
@@ -1096,14 +1085,6 @@ watch(
                       <div class="bbs-chat-field-head">
                         <span class="bbs-chat-field-path">{{ f.path }}</span>
                         <span v-if="f.storyRelated" class="bbs-chat-tag">剧情相关</span>
-                        <button
-                          type="button"
-                          class="bbs-chat-carry"
-                          :class="{ 'is-on': isCarried(item, `field:${i}`) }"
-                          @click="toggleCarry(item, `field:${i}`)"
-                        >
-                          {{ isCarried(item, `field:${i}`) ? '已带入' : '带入下一轮' }}
-                        </button>
                       </div>
                       <div class="bbs-chat-field-meaning">
                         {{ f.meaning }}<template v-if="f.note"> · {{ f.note }}</template>
@@ -1116,14 +1097,6 @@ watch(
                     <div class="bbs-chat-field-head">
                       <span class="bbs-chat-field-path">{{ f.path }}</span>
                       <span v-if="f.storyRelated" class="bbs-chat-tag">剧情相关</span>
-                      <button
-                        type="button"
-                        class="bbs-chat-carry"
-                        :class="{ 'is-on': isCarried(item, `field:${i}`) }"
-                        @click="toggleCarry(item, `field:${i}`)"
-                      >
-                        {{ isCarried(item, `field:${i}`) ? '已带入' : '带入下一轮' }}
-                      </button>
                     </div>
                     <div class="bbs-chat-field-meaning">
                       {{ f.meaning }}<template v-if="f.note"> · {{ f.note }}</template>
@@ -1279,13 +1252,12 @@ watch(
           type="button"
           class="bbs-chat-wb-filter"
           :class="{ 'is-on': attachCount > 0 }"
-          title="附加完整内容（MVU 变量规则 / 自定义变量模板）随下一条消息发送"
-          @click="openAttachPicker"
+          title="上下文附件：把规则、模板或历史轮次的完整内容附在下一次请求里"
+          @click="openCtxPanel"
         >
           <Icon name="summary" />
-          <span>附加{{ attachCount ? `：${attachCount} 项` : '' }}</span>
+          <span>上下文{{ attachCount ? `：${attachCount} 项` : '' }}</span>
         </button>
-        <span v-if="carriedCount" class="bbs-chat-carry-hint" title="上一轮初始化结果里勾选了「带入下一轮」的内容,会一起发给 AI">已带入 {{ carriedCount }} 项</span>
         <span class="bbs-chat-foot-tokens" :title="tokenTitle">{{ tokenLabel }}</span>
       </div>
       <div class="bbs-chat-foot-row">
@@ -1377,33 +1349,49 @@ watch(
       </div>
     </ModalMask>
 
-    <ModalMask :open="attachOpen" @close="attachOpen = false">
-      <div class="bbs-modal bbs-chat-wb-modal" role="dialog" aria-modal="true" aria-label="附加完整内容">
+    <ModalMask :open="ctxOpen" @close="closeCtxPanel">
+      <div class="bbs-modal bbs-chat-wb-modal" role="dialog" aria-modal="true" aria-label="上下文附件">
         <header class="bbs-modal-head">
-          <span class="bbs-modal-title">附加完整内容</span>
-          <button class="bbs-item-act" type="button" title="关闭" @click="attachOpen = false"><Icon name="close" /></button>
+          <span class="bbs-modal-title">上下文附件</span>
+          <button class="bbs-item-act" type="button" title="关闭" @click="closeCtxPanel"><Icon name="close" /></button>
         </header>
-        <p class="bbs-modal-hint">勾选的内容会以完整全文附在下一条用户消息后面一起发给 AI；只对本会话生效，可随时回来取消。</p>
-        <div class="bbs-chat-attach-list">
+        <p class="bbs-modal-hint">勾选的内容会作为【用户附加的完整资料】随下一次请求一起发给 AI；只对本会话生效，可随时取消。</p>
+        <div class="bbs-chat-ctx-scroll">
+          <div class="bbs-chat-setting-title">当前资料</div>
           <label v-for="o in ATTACH_OPTIONS" :key="o.key" class="bbs-chat-attach-row">
             <input
               type="checkbox"
-              :checked="attachDraft[o.key] === true"
-              @change="toggleAttach(o.key, ($event.target as HTMLInputElement).checked)"
+              :checked="ctxCurrentOn(o.key)"
+              @change="toggleCtxCurrent(o.key, ($event.target as HTMLInputElement).checked)"
             />
             <span class="bbs-chat-attach-text">
               <span class="bbs-chat-attach-label">{{ o.label }}</span>
               <span class="bbs-chat-attach-hint">{{ o.hint }}</span>
             </span>
           </label>
+          <template v-if="ctxInitItems.length">
+            <div class="bbs-chat-setting-title bbs-chat-ctx-gap">历史轮次完整结果</div>
+            <div v-for="it in ctxInitItems" :key="it.item.id" class="bbs-chat-ctx-round">
+              <div class="bbs-chat-ctx-round-title">第 {{ it.round }} 轮模型 · 初始化结果</div>
+              <label v-for="b in ctxBlocksOf(it.item)" :key="b.key" class="bbs-chat-attach-row bbs-chat-ctx-block">
+                <input
+                  type="checkbox"
+                  :checked="isCarried(it.item, b.key)"
+                  @change="toggleCarry(it.item, b.key)"
+                />
+                <span class="bbs-chat-attach-text">
+                  <span class="bbs-chat-attach-label">{{ b.label }}</span>
+                </span>
+              </label>
+            </div>
+          </template>
         </div>
         <div class="bbs-chat-attach-preview">
-          <div class="bbs-chat-wb-label">附加内容预览（完整）</div>
-          <pre class="bbs-chat-code">{{ attachPreviewLoading ? '读取中…' : attachPreview || '（未勾选任何内容）' }}</pre>
+          <div class="bbs-chat-wb-label">已附加内容预览（完整）</div>
+          <pre class="bbs-chat-code">{{ ctxPreviewLoading ? '读取中…' : ctxPreview || '（未附加任何内容）' }}</pre>
         </div>
         <footer class="bbs-modal-foot">
-          <button class="bbs-btn" type="button" @click="attachOpen = false">取消</button>
-          <button class="bbs-btn bbs-btn-primary" type="button" @click="saveAttachPicker">保存</button>
+          <button class="bbs-btn bbs-btn-primary" type="button" @click="closeCtxPanel">完成</button>
         </footer>
       </div>
     </ModalMask>
@@ -2067,6 +2055,35 @@ watch(
   font-size: 11.5px;
   color: var(--bbs-ink-muted);
   line-height: 1.45;
+}
+.bbs-chat-ctx-scroll {
+  max-height: 46vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 2px;
+}
+.bbs-chat-ctx-gap {
+  margin-top: 6px;
+}
+.bbs-chat-ctx-round {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--bbs-line);
+  border-radius: var(--bbs-radius-sm);
+  background: var(--bbs-surface-2);
+}
+.bbs-chat-ctx-round-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bbs-ink-soft);
+}
+.bbs-chat-ctx-block {
+  padding: 4px 6px;
+  background: var(--bbs-surface);
 }
 .bbs-chat-attach-preview {
   display: flex;

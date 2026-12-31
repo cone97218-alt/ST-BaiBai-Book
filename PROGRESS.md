@@ -899,3 +899,37 @@
   - `applyWorldbookEdits` 写回前对每条改写/删除计算并保存 `diffRemoved`/`diffAdded`(行级,每条最多 80 行、单行 300 字);
   - 历史摘要里**最新一轮**世界书改写不再只写「已写回」或截 500 字:逐条给出 删除/被替换掉的内容、新增/改写后的行、改写后的新内容全文、动作与说明;更早轮次仍保持精简。
 - 测试:store.test.ts 新增删除级联截断用例并更新摘要断言;全量 21 文件 316 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;版本 1.5.21。
+
+---
+
+## 71. 上下文架构定稿（单轮请求版）+ 统一上下文附件面板（2026-12-31）
+
+> 这一节是给后续接手 AI 看的「上下文怎么设计」总说明；之前的零散改动以本节为准。
+
+### 前提
+- 本对话页是**单轮请求**：每条用户消息只发一次 chat completion，没有工具调用/Agent 循环，模型不能中途去取资料。
+- 因此「按需加载」只能发生在**发送前**：用户勾选，或按模式默认带上。
+
+### 三层结构（一份内容只出现一次）
+1. **常驻上下文（每次请求）**：模式提示词 + 基础知识 + 用户补充提示词；【当前设置】**只给开关和索引**（规则/模板只写是否配置、字数，不塞全文）；当前任务必需内容（初始化=勾选世界书全文；自由=角色卡/激活世界书/当前状态/历史摘要/最近剧情；纠正=本楼正文/变量/命令/变量更新规则）。
+2. **上下文附件（发送前勾选，独立块）**：会话级 `ChatSession.attachments`（`mvuRule` / `varTemplates`）+ 历史轮次块 `ChatItem.carryKeys`（`rule`/`vars`/`field:i`/`wb:i`），由 `buildSessionAttachmentText(session)` 拼成系统提示末尾的 `【用户附加的完整资料】` 块，不再混进用户消息正文。**初始化模式默认附加 `mvuRule`+`varTemplates`**（`sessionAttachmentsOf` 在 `attachments` 未设置时按模式给默认；用户显式清空则存 `[]` 生效）。
+3. **历史（压缩记录）**：最新一轮给内容级摘要 + 执行反馈；已写回世界书的改写**只给 diff（删/加的行）+ 指向世界书**，不重复贴新内容全文；未写回的改写给 diff + 新内容全文；删除给被删内容；已写入设置的规则/模板只给指针（完整内容靠附加）；更早轮次只给精简摘要，细节由用户在「上下文」里勾选对应轮次块（`buildSessionAttachmentText` 会带上 `【第 N 轮模型 · 块名】`）。
+
+### 界面
+- 输入框上方按钮：「世界书：全部/已选 N 条」+「上下文：N 项」。
+- 「上下文」弹窗统一管理：当前资料（MVU 变量规则完整 / 自定义变量模板完整）+ 历史轮次完整结果（按轮次列出 变量规则 / 自定义变量 / 每个字段 / 每条世界书改写），勾选即生效（存会话），底部有完整内容预览（`buildSessionAttachmentText`）。
+- 初始化卡片上原来的「带入下一轮」按钮已移除，统一走「上下文」面板。
+- token 估算把 `【用户附加的完整资料】` 算进 system 部分。
+
+### 提示词要点
+- 基础知识明确：单轮请求无工具调用；【当前设置】只有索引；完整资料看【用户附加的完整资料】；旧轮次只有摘要，缺细节请用户到「上下文」勾选；看不到就说看不到，不要编造。
+- 历史轮次：用户消息「第 N 轮用户」、普通回复「第 N 轮模型」、初始化摘要「第 N 轮模型 · 初始化结果摘要」；用户执行过的操作以【用户已执行：…】明确反馈。
+- 相关代码：`src/chat/store.ts`（sessionAttachmentsOf/buildSessionAttachmentText/historyContentFor/initHistorySummary/executionFeedbackOf）、`src/chat/prompts.ts`（currentSettingsText 索引化）、`src/chat/knowledge.ts`、`src/pages/chat/index.vue`（上下文面板）。
+
+### 参考（已核对官方资料）
+- Anthropic《Effective context engineering for AI agents》：最小高信号 token、context rot/注意力预算、just-in-time retrieval、compaction、结构化笔记。
+- Claude Code 官方文档《How Claude remembers your project》：CLAUDE.md 每轮加载但要求简短、@import 不省上下文、路径规则/技能按需加载、/compact 与 /clear。
+- OpenAI 帮助中心《Projects in ChatGPT》《Memory in ChatGPT》：项目=指令+文件+聊天的稳定容器；记忆由模型判断相关性，提供记忆摘要与来源供核对。
+
+### 本轮验证
+- 测试：更新/新增摘要与附件块用例；全量 21 文件 317 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.22。
