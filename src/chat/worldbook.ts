@@ -164,9 +164,37 @@ export function expandMacrosForPrompt(macros: string[], maxEach = 1200): { macro
   return out;
 }
 
-/** 把世界书序列化成给 AI 看的纯文本(保留条目名/启用状态/内容) */
-export function formatWorldbooksForPrompt(dump: WorldbookDump): string {
+export interface WorldbookScopeInfo {
+  /** 角色绑定的世界书总条目数(筛选前) */
+  total: number;
+  /** 总条目里状态为启用的数量 */
+  totalEnabled: number;
+  /** 是否按本会话的世界书范围筛选过 */
+  filtered: boolean;
+}
+
+/**
+ * 把世界书序列化成给 AI 看的纯文本(保留条目名/启用状态/内容)。
+ * 开头带范围说明:角色绑定共多少条、本次提供多少条,避免模型把「本次只发了一部分」当成「世界书一共只有这么多」。
+ */
+export function formatWorldbooksForPrompt(dump: WorldbookDump, scope?: WorldbookScopeInfo): string {
   const parts: string[] = [];
+  const provided = dump.entries.length;
+  const providedEnabled = dump.entries.filter(e => e.enabled).length;
+  if (scope) {
+    const totalDisabled = Math.max(0, scope.total - scope.totalEnabled);
+    if (scope.filtered) {
+      const missing = Math.max(0, scope.total - provided);
+      parts.push(
+        `范围说明:角色绑定的世界书共 ${scope.total} 条(条目自身启用 ${scope.totalEnabled} 条、禁用 ${totalDisabled} 条);本会话的世界书范围只勾选了其中 ${provided} 条,所以下面只列出这 ${provided} 条(启用 ${providedEnabled} 条、禁用 ${provided - providedEnabled} 条)。另外 ${missing} 条本次没有发给你,但它们仍然存在,不是被删了,不要当成不存在,也不要编造没看到的条目内容。`,
+      );
+    } else {
+      parts.push(
+        `范围说明:角色绑定的世界书共 ${scope.total} 条(条目自身启用 ${scope.totalEnabled} 条、禁用 ${totalDisabled} 条);本会话没有限制范围,下面列出全部 ${provided} 条。`,
+      );
+    }
+    parts.push('');
+  }
   for (const world of dump.worlds) {
     const list = dump.entries.filter(e => e.world === world);
     if (!list.length) continue;

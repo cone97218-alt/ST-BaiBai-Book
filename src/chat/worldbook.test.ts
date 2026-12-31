@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiSettings } from '@/api/settings';
-import { applyWorldbookEdits, isDynamicMacro, readFullWorldbooks, restoreWorldbookBackup, stripBaibaiTitlePrefix, stripLegacyWorldbookTitlePrefixes, undoWorldbookLogEntry, worldbookEntryAllowed, worldbookEntryKey } from './worldbook';
+import { applyWorldbookEdits, formatWorldbooksForPrompt, isDynamicMacro, readFullWorldbooks, restoreWorldbookBackup, stripBaibaiTitlePrefix, stripLegacyWorldbookTitlePrefixes, undoWorldbookLogEntry, worldbookEntryAllowed, worldbookEntryKey } from './worldbook';
 
 const mem: Record<string, unknown> = {};
 
@@ -295,5 +295,26 @@ describe('清理旧【柏宝书】标题前缀', () => {
     expect(res.fixed).toBe(1);
     expect(entries[0]).toMatchObject({ name: '变量规则', content: '内容', enabled: false });
     expect(entries[1]).toMatchObject({ name: '人物设定', enabled: true });
+  });
+});
+
+describe('formatWorldbooksForPrompt 范围说明', () => {
+  const entry = (name: string, enabled: boolean) => ({ world: '书A', name, enabled, content: `${name}内容`, uid: name });
+
+  it('按会话筛选后写清「共 50 条、本次提供 7 条」,不把子集说成全部', () => {
+    const dump = { worlds: ['书A'], entries: [entry('条目1', true), entry('条目2', false)] };
+    const text = formatWorldbooksForPrompt(dump, { total: 50, totalEnabled: 30, filtered: true });
+    expect(text).toContain('角色绑定的世界书共 50 条(条目自身启用 30 条、禁用 20 条)');
+    expect(text).toContain('本会话的世界书范围只勾选了其中 2 条');
+    expect(text).toContain('另外 48 条本次没有发给你,但它们仍然存在');
+    expect(text).toContain('条目:条目1');
+    expect(text).toContain('状态:禁用');
+  });
+
+  it('没有筛选时写明本次列出全部条目', () => {
+    const dump = { worlds: ['书A'], entries: [entry('条目1', true)] };
+    const text = formatWorldbooksForPrompt(dump, { total: 1, totalEnabled: 1, filtered: false });
+    expect(text).toContain('角色绑定的世界书共 1 条(条目自身启用 1 条、禁用 0 条)');
+    expect(text).toContain('本会话没有限制范围,下面列出全部 1 条');
   });
 });

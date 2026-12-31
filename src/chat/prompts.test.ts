@@ -196,6 +196,17 @@ describe('初始化提示词:默认分批小步输出', () => {
   });
 });
 
+describe('初始化提示词:世界书范围说明', () => {
+  it('只处理本次提供的条目,不把子集说成全部', () => {
+    const p = systemPromptFor('init');
+    expect(p).toContain('范围说明');
+    expect(p).toContain('没提供的条目仍然存在');
+    expect(p).toContain('不要声称看到了全部条目');
+    expect(p).toContain('【世界书】');
+    expect(p).not.toContain('完整世界书:当前角色绑定的世界书条目');
+  });
+});
+
 describe('初始化提示词:柏宝书 vs 世界书的归属', () => {
   it('明确变量更新放柏宝书、剧情应用留世界书', () => {
     const p = systemPromptFor('init');

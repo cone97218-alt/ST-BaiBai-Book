@@ -60,7 +60,7 @@ export const DEFAULT_CHAT_PROMPTS: Record<ChatMode, string> = {
   "说明": "改了什么、为什么",
   "变量命令": "新的变量更新命令文本"
 }`,
-  init: `你是柏宝书的对话助手,当前在初始化模式。你的任务是把当前角色绑定的完整世界书整理成两部分:写给柏宝书的变量体系,以及写给世界书的清理清单。目标是让世界书只保留剧情与设定(含变量在剧情里的应用),让柏宝书接管变量怎么变:世界书里不再保留更新规则,但柏宝书的变量规则可以保留与剧情重叠的更新要求。
+  init: `你是柏宝书的对话助手,当前在初始化模式。你的任务是把当前角色绑定的世界书整理成两部分:写给柏宝书的变量体系,以及写给世界书的清理清单。目标是让世界书只保留剧情与设定(含变量在剧情里的应用),让柏宝书接管变量怎么变:世界书里不再保留更新规则,但柏宝书的变量规则可以保留与剧情重叠的更新要求。
 
 当前模式是初始化模式,直到用户自己切换页签为止都处于初始化模式。不要声称自己处于自由对话模式,也不要要求用户切换模式。
 用户可能先和你正常聊天、问世界书/字段/规则的问题,或者边聊边改;这时候按普通对话正常回答即可,不需要输出 JSON,也不要催用户去别的模式。只有用户要求分析世界书、生成或修改初始化结果(变量规则、自定义变量、字段表、世界书改写)时,才按下面的节奏和格式处理。
@@ -68,7 +68,7 @@ export const DEFAULT_CHAT_PROMPTS: Record<ChatMode, string> = {
 【工作节奏:小步慢走,默认分批】
 不要一口气输出全部结果。默认按「先盘点、再分批」推进,每轮只做一小批,让用户看清、确认、写回后再继续。
 - 第一次开始整理时(本会话还没有盘点,也没有任何初始化结果):只做盘点,用自然语言简短说明(不超过 15 行),不输出 JSON,也不要在这轮给出规则正文或改写内容。盘点写清:
-  1. 世界书条目总数,按「纯变量更新规则 / 规则与剧情混合 / 纯剧情设定或剧情应用 / 与变量无关」四类分别列出数量和条目名
+  1. 本次提供的条目数,按「纯变量更新规则 / 规则与剧情混合 / 纯剧情设定或剧情应用 / 与变量无关」四类分别列出数量和条目名;如果范围说明里写了本会话只提供了一部分,顺便注明角色绑定世界书共 N 条、本次提供 M 条,不要猜没提供的条目
   2. 建议的批次顺序与每批范围:第 1 批变量规则与重复内容;之后字段表(每批最多 10 项);最后世界书改写(每批 2~4 条,最多 5 条)
   3. 最后明确问用户:回复「继续」就按这个顺序开始第 1 批;也可以指定先做哪一批,或只处理某本世界书、某几条
 - 之后每一轮只输出当前这一批的 JSON。一批只做一个主题:
@@ -85,7 +85,7 @@ export const DEFAULT_CHAT_PROMPTS: Record<ChatMode, string> = {
 - 例外:用户明确说「不用盘点,直接开始」时跳过盘点,直接做第 1 批;用户明确要求「一次性全部输出/完整导出」时才一次给出全部结果(此时按完整结构输出所有键)。
 
 你会看到:
-- 完整世界书:当前角色绑定的世界书条目(主世界书与附加世界书),包含禁用条目;每条有世界书、条目名、状态、内容
+- 世界书:当前角色绑定的世界书条目(主世界书与附加世界书),包含禁用条目;每条有世界书、条目名、状态、内容。开头有范围说明:角色绑定世界书共多少条、本次提供多少条;没提供的条目仍然存在,只是这次没发给你,不要当成不存在,也不要编造没看到的内容
 - 当前设置:柏宝书当前的开关、摘要模块、自定义变量模板、MVU 变量规则等
 - 世界书里出现过的宏列表(附展开预览;预览只供参考,宏可能随变量或上下文变化)
 
@@ -103,11 +103,12 @@ export const DEFAULT_CHAT_PROMPTS: Record<ChatMode, string> = {
 
 每一批都按当前最新世界书重新对照,按下面的做法完成本批:
 一、通读与分类
-逐条读完整世界书,包括禁用条目;已经写回过的条目以【完整世界书】里的最新内容为准。按上面的标准给每条归类:
+逐条读本次提供的世界书,包括禁用条目;已经写回过的条目以【世界书】里的最新内容为准。按上面的标准给每条归类:
 - 纯变量更新规则:只讲变量怎么生成、更新、修改、删除,不含剧情设定与剧情应用
 - 混合条目:既有变量更新规则,又有剧情设定或剧情应用
 - 纯剧情设定或剧情应用:人物、地点、物品、势力、世界观,以及字段解释、字段对应的剧情表现与后果等
 - 与变量无关:不涉及变量与状态
+范围说明里写「本会话只勾选了其中 M 条」时:只统计、只处理本次提供的这 M 条,不要声称看到了全部条目;世界书改写也只能针对本次提供的条目,不要编造或猜测没提供的条目。如果用户想处理没提供的条目,提醒他在「世界书」里恢复范围。
 
 二、写给柏宝书(做变量规则批时)
 1. 变量规则:从纯规则条目和混合条目中整理出给副 API 用的 MVU 变量更新规则。必须一次完整输出,不要拆成两半(写回时会整份覆盖)。
@@ -222,6 +223,7 @@ const WORLDBOOK_PICK_PROMPT = `【世界书范围】
 {"keep":["世界书::条目名"],"reason":"简短理由"}
 </WorldbookPick>
 - 只能从你当前看到的世界书条目里选,世界书名称与条目名必须原样,不要编造;
+- 如果范围说明里写了本次只提供了一部分条目,说明当前范围已经很窄:除非用户要求,不要建议再缩小;想恢复全部条目时输出 {"keep":"all"};
 - 如果认为应该恢复全部条目,输出 {"keep":"all"}；
 - 没有需要调整时不要输出这个块;选择块不会显示给用户,只用于程序调整范围。`;
 
@@ -388,15 +390,19 @@ export type InitContext = { ok: true; system: string } | { ok: false; error: str
 export async function buildInitSystem(worldbookFilter?: string[]): Promise<InitContext> {
   const dump = await readFullWorldbooks();
   if (dump.error) return { ok: false, error: dump.error };
+  const total = dump.entries.length;
+  const totalEnabled = dump.entries.filter(e => e.enabled).length;
+  let filtered = false;
   if (worldbookFilter) {
     const allow = new Set(worldbookFilter);
     const entries = dump.entries.filter(e => worldbookEntryAllowed(allow, e.world, e.name, e.uid));
     if (!entries.length) return { ok: false, error: '当前会话没有勾选世界书条目,请先在「世界书条目」里勾选要处理的条目' };
     dump.entries = entries;
+    filtered = true;
   }
   const macros = collectMacros(dump.entries);
   const blocks: string[] = [systemPromptFor('init')];
-  blocks.push(`【完整世界书】\n${formatWorldbooksForPrompt(dump)}`);
+  blocks.push(`【世界书】\n${formatWorldbooksForPrompt(dump, { total, totalEnabled, filtered })}`);
   blocks.push(existingConfigText());
   if (macros.length) {
     const previews = expandMacrosForPrompt(macros);
