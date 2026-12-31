@@ -208,3 +208,13 @@ describe('世界书范围建议只在初始化模式出现', () => {
     }
   });
 });
+
+describe('初始化模式允许自然聊天', () => {
+  it('不因用户闲聊就自称自由对话模式,也不强制输出 JSON', () => {
+    const p = systemPromptFor('init');
+    expect(p).toContain('当前模式是初始化模式');
+    expect(p).toContain('不要声称自己处于自由对话模式');
+    expect(p).toContain('日常聊天、回答问题、讨论方案时');
+    expect(p).toContain('不要输出 JSON');
+  });
+});
