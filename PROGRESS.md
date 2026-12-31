@@ -1082,3 +1082,13 @@
 - 新增 `st/toast.ts toastUpdate()`：独立 `.bbs-upd-toast-host` 固定在页面左上角（`left:12px; top:12px`），小巧圆角 + 类型色点 + `×` 关闭按钮，`white-space: nowrap` 单行不换行（超长省略号，悬停看全文），最多同时 4 条，按类型 3.2~5.2 秒自动消失。
 - 变量页 MVU 页签顶部「复制诊断」文字按钮改为小图标按钮（`Icon name="copy"`，title「复制诊断日志」）。
 - 测试：`mvuSync.test.ts` 新增 1 例（开关关闭不弹；开启后成功 success、失败 error 带原因）。全量 23 文件 336 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.36；已 commit 并 push 到 `main`。
+
+---
+
+## 86. 对话页提示词补充轮次标记说明 + 最近剧情跟随柏宝书设置（2027-01-01）
+
+- **轮次标记说明**：`knowledge.ts` 对话历史那条补充「这些轮次标记由程序自动加在历史消息上，你回复时不要自己输出『第 N 轮模型』『第 N 轮用户』之类标记，也不要自己估算第几轮，直接输出正文或 JSON 即可」；自由对话默认提示词「回答要求」也加了同款一条（三条模式共用基础知识，自定义模式提示词时仍生效）。
+- **最近剧情跟随设置、不截断**：`chat/prompts.ts recentStoryText()` 去掉写死的「最近 6 条、每条最多 1500 字」，改为调用 `engine.resolveKeepStart(chat)` 按 `apiSettings.keepRecent`（柏宝书设置「保留最近 N 条 AI 回复全文」）取窗口，与主模型看到的保留窗口一致；窗口内楼层正文用 `cleanBody` 完整给出、不做字数截断（跳过 `bbs_omit` 番外与隐藏/系统楼）。`keepRecent=0` 时窗口为空，不再给最近剧情。
+- 自由对话默认提示词「最近剧情」条目同步注明「保留窗口内完整正文，不截断」。
+- 说明：对话页里非 JSON 的普通助手回复，历史中按 `historyContentFor()` 原样发完整正文（`item.content.trim()`，不截断、不摘要）；只有初始化结果走摘要、纠正结果走 `{说明, 变量命令}` JSON。
+- 测试：`chat/prompts.test.ts` 新增 1 例（keepRecent=2 时窗口内 4800 字正文完整保留、窗口外不出现、提示词含轮次标记说明；keepRecent=1 只剩最后一条）。全量 23 文件 337 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.37；已 commit 并 push 到 `main`。

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { apiSettings } from '@/api/settings';
 import { currentSettingsText, parseCorrectionOutput, parseCorrectionResponse, parseInitOutput, systemPromptFor } from './prompts';
 
@@ -265,5 +265,45 @@ describe('初始化模式允许自然聊天', () => {
     expect(p).toContain('不要声称自己处于自由对话模式');
     expect(p).toContain('日常聊天、回答问题、讨论方案时');
     expect(p).toContain('不要输出 JSON');
+  });
+});
+
+describe('自由对话上下文:最近剧情跟随 keepRecent 且不截断', () => {
+  it('保留窗口内的正文完整给出,窗口外不出现;轮次标记提示已写入系统提示词', async () => {
+    const context = await import('@/st/context');
+    const { buildFreeChatSystem } = await import('./prompts');
+    const longText = '完整正文'.repeat(1200); // 4800 字,验证不被截断
+    const chat = [
+      { name: 'Char', is_user: false, is_system: false, mes: 'OPENER_MARKER' },
+      { name: 'User', is_user: true, is_system: false, mes: 'OLD_USER_MARKER' },
+      { name: 'Char', is_user: false, is_system: false, mes: longText },
+      { name: 'User', is_user: true, is_system: false, mes: 'MID_USER_MARKER' },
+      { name: 'Char', is_user: false, is_system: false, mes: 'LATEST_AI_MARKER' },
+    ];
+    const spy = vi.spyOn(context, 'getContext').mockReturnValue({
+      chat,
+      name1: 'User',
+      name2: 'Char',
+      getCurrentChatId: () => 'c1',
+    } as unknown as import('@/st/context').STContext);
+    const prevKeep = apiSettings.keepRecent;
+    try {
+      apiSettings.keepRecent = 2; // 保留最近 2 条 AI 回复全文 → 从第 3 条(索引 2)开始
+      const sys = await buildFreeChatSystem();
+      expect(sys).toContain(longText); // 完整,不截断
+      expect(sys).toContain('LATEST_AI_MARKER');
+      expect(sys).toContain('MID_USER_MARKER');
+      expect(sys).not.toContain('OPENER_MARKER');
+      expect(sys).not.toContain('OLD_USER_MARKER');
+      expect(sys).toContain('不要自己输出这类标记');
+
+      apiSettings.keepRecent = 1; // 只保留最近 1 条 AI → 只剩最后一条
+      const sys1 = await buildFreeChatSystem();
+      expect(sys1).toContain('LATEST_AI_MARKER');
+      expect(sys1).not.toContain('MID_USER_MARKER');
+    } finally {
+      apiSettings.keepRecent = prevKeep;
+      spy.mockRestore();
+    }
   });
 });

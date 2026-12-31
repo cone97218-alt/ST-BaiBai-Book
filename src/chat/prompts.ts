@@ -4,7 +4,7 @@
  */
 import { apiSettings, currentCharMvuRule, currentCharName, getChannelForTask, getPromptModulesHere, isCurrentChatExcluded, isCustomVarsEnabledHere, isImmediateSummaryHere, isMvuMacroExpandHere, isMvuTakeoverHere } from '@/api/settings';
 import { recentDiagText } from '@/core/diag';
-import { fetchCharCard, fetchUserPersona, fetchWorldInfo, prevAiFloor } from '@/memory/engine';
+import { fetchCharCard, fetchUserPersona, fetchWorldInfo, prevAiFloor, resolveKeepStart } from '@/memory/engine';
 import { buildHistoryInjectionText, buildStateInjectionText } from '@/memory/inject';
 import { extractJsonObject } from '@/memory/json';
 import { cardEngineLabel, collectMvuRulesText, expandMvuMacros, isCardEngineAvailable, isMvuBridgeAvailable, readMvuStatDataBeforeFloor } from '@/memory/mvuSync';
@@ -27,7 +27,7 @@ export const DEFAULT_CHAT_PROMPTS: Record<ChatMode, string> = {
 - 当前激活的世界书条目
 - 当前状态
 - 历史摘要
-- 最近剧情
+- 最近剧情(柏宝书设置「保留最近 N 条 AI 回复全文」的窗口内楼层,完整正文,不截断)
 - 当前设置(开关、模块、注入项、MVU 状态与渠道)
 
 回答要求:
@@ -36,6 +36,7 @@ export const DEFAULT_CHAT_PROMPTS: Record<ChatMode, string> = {
 - 问设定时,尽量指出依据来自哪一块,例如世界书、历史摘要或当前状态
 - 问人物关系、好感、物品位置、计划进度时,以当前状态为准
 - 问过去发生的事时,以历史摘要和最近剧情为准
+- 对话历史里的「第 N 轮用户」「第 N 轮模型」等轮次标记是程序自动加上的:你回复时不要自己输出这类标记,也不要自己估算第几轮,直接输出正文/JSON 即可
 - 回答用中文,简洁清楚,可以分点,但不要堆砌格式
 - 只回答问题,不要修改剧情、摘要或记忆数据;如果用户要求修改这些,说明你做不到,并建议到对应页面或模式处理`,
   correct: `你是柏宝书的对话助手,当前在纠正变量模式。任务:根据用户的要求,重写最新一楼的变量更新命令。
@@ -297,14 +298,19 @@ export function currentSettingsText(includeTemplates = false): string {
   return lines.join('\n');
 }
 
-/** 最近几条剧情的纯文本(供自由对话参考) */
-function recentStoryText(chat: STMessage[], count = 6, perMsgMax = 1500): string {
-  const slice = chat.slice(-count);
+/**
+ * 最近剧情:跟随柏宝书「保留最近 N 条 AI 回复全文」(apiSettings.keepRecent)的滑动窗口,
+ * 与主模型看到的一致——窗口内楼层正文完整给出,不做字数截断。
+ */
+function recentStoryText(chat: STMessage[]): string {
+  if (!chat.length) return '';
+  const start = resolveKeepStart(chat); // keepRecent=0 返回 chat.length(窗口为空);保留数≥AI 楼数返回 0(全部保留)
+  const slice = chat.slice(start);
   return slice
+    .filter(m => !!m && !m.extra?.bbs_omit && !m.is_system)
     .map(m => {
-      if (!m) return '';
       const who = m.is_user ? getContext()?.name1 || '用户' : m.name || getContext()?.name2 || '角色';
-      const body = clip(cleanBody(m.mes), perMsgMax);
+      const body = cleanBody(m.mes);
       return body ? `${who}: ${body}` : '';
     })
     .filter(Boolean)
