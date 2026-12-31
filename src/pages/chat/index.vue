@@ -1739,7 +1739,7 @@ watch(
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px 8px 10px;
+  padding: 14px 0 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1773,14 +1773,14 @@ watch(
 .bbs-chat-row.assistant {
   justify-content: flex-start;
 }
-/* 对话气泡:经典气泡排版——用户靠右、AI 靠左,气泡按内容收缩,圆角双色 */
+/* 对话气泡:占满 100% 宽度的整条色块,保留圆角与双色;气泡内文字左对齐 */
 .bbs-chat-bubble {
-  width: fit-content;
-  max-width: 82%;
+  width: 100%;
+  max-width: none;
   min-width: 0;
-  padding: 9px 12px;
+  padding: 10px 12px;
   border: 1px solid var(--bbs-line);
-  border-radius: 16px;
+  border-radius: 14px;
   background: var(--bbs-surface);
   color: var(--bbs-ink);
   text-align: left;
@@ -1789,10 +1789,6 @@ watch(
   background: var(--bbs-accent);
   border-color: transparent;
   color: var(--bbs-accent-ink);
-  border-bottom-right-radius: 5px;
-}
-.bbs-chat-row.assistant .bbs-chat-bubble {
-  border-bottom-left-radius: 5px;
 }
 .bbs-chat-row.user .bbs-chat-edit {
   text-align: left;
@@ -2808,14 +2804,11 @@ watch(
 
 @media (max-width: 640px) {
   .bbs-chat-bubble {
-    max-width: 86%;
-    padding: 9px 11px;
-  }
-  .bbs-chat-bubble.is-editing {
     max-width: none;
+    padding: 9px 10px;
   }
   .bbs-chat-list {
-    padding: 10px 8px 8px;
+    padding: 10px 0 8px;
   }
   .bbs-chat-head {
     padding: 5px 6px;
