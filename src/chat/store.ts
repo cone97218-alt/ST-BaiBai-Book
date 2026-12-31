@@ -8,7 +8,7 @@ import { mainApiAvailable, requestCompletion, requestViaMainApi, type ChatMsg } 
 import { addWorldbookLog, apiSettings, currentCharKey, currentCharMvuRule, getChannelForTask, markWorldbookLogUndoneByBackup, setCurrentCharMvuRule } from '@/api/settings';
 import { prevAiFloor } from '@/memory/engine';
 import { refreshInjection } from '@/memory/inject';
-import { applyMvuUpdateForFloor, restoreMvuCommandForFloor } from '@/memory/mvuSync';
+import { applyMvuUpdateForFloor, collectMvuRulesText, restoreMvuCommandForFloor } from '@/memory/mvuSync';
 import { memory, replaceVarsTemplate } from '@/memory/store';
 import type { JsonValue } from '@/memory/types';
 import { getContext } from '@/st/context';
@@ -33,6 +33,8 @@ export interface ChatSession {
   updatedAt: number;
   /** 本会话勾选的世界书条目键(世界书::条目名);undefined = 全部 */
   worldbookFilter?: string[];
+  /** 本会话随用户消息附加的完整内容键(mvuRule / varTemplates) */
+  attachments?: string[];
 }
 
 const MODE_STORAGE_KEY = 'bbs.chat.mode';
@@ -131,6 +133,9 @@ function normalizeStore(raw: unknown): { sessions: ChatSession[]; active: Record
         updatedAt: typeof s.updatedAt === 'number' ? s.updatedAt : Date.now(),
         worldbookFilter: Array.isArray(s.worldbookFilter)
           ? s.worldbookFilter.filter((x): x is string => typeof x === 'string')
+          : undefined,
+        attachments: Array.isArray(s.attachments)
+          ? s.attachments.filter((x): x is string => typeof x === 'string')
           : undefined,
       });
     }
@@ -623,12 +628,21 @@ function initHistorySummary(item: ChatItem, round?: number, totalRounds?: number
       const tag = done ? '已写回' : '未写回';
       if (carriedKeys.has(key)) {
         lines.push(`- ${e.world} › ${e.entry}(${actionLabel(e.action)}, ${tag}) [完整内容见下方带入]`);
-      } else if (done) {
-        lines.push(`- ${e.world} › ${e.entry}(${actionLabel(e.action)}, 已写回, 当前世界书里已是最新内容)`);
       } else if (isLatest) {
-        lines.push(`- ${e.world} › ${e.entry}(${actionLabel(e.action)}, 未写回) 新内容: ${clipText(e.content, 500)}${e.reason ? ` · 说明: ${clipText(e.reason, 120)}` : ''}`);
+        // 最新一轮:把改了什么、删了什么、新增了什么完整告诉模型
+        lines.push(`- ${e.world} › ${e.entry}(${actionLabel(e.action)}, ${tag})`);
+        if (e.diffRemoved?.length) lines.push(`  删除/被替换掉的内容: ${e.diffRemoved.join(' | ')}`);
+        if (e.diffAdded?.length) lines.push(`  新增/改写后的行: ${e.diffAdded.join(' | ')}`);
+        if (e.action === 'rewrite' && e.content.trim()) {
+          lines.push(`  改写后的新内容全文:\n${e.content}`);
+        } else if (e.action === 'delete') {
+          lines.push('  (整条删除)');
+        } else if (e.action === 'disable') {
+          lines.push('  (整条禁用, 原文保留)');
+        }
+        if (e.reason) lines.push(`  说明: ${e.reason}`);
       } else {
-        lines.push(`- ${e.world} › ${e.entry}(${actionLabel(e.action)}, 未写回)`);
+        lines.push(`- ${e.world} › ${e.entry}(${actionLabel(e.action)}, ${done ? '已写回' : '未写回'})`);
       }
     });
   }
@@ -725,16 +739,20 @@ async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
     const oldCommand = mode === 'correct' && typeof floor === 'number' ? currentLeafCommand(floor) : '';
     const history = items.slice(0, lastUserIdx + 1);
     const totalRounds = history.filter(m => m.role === 'user').length;
+    const attachText = await buildAttachmentText(session.attachments);
     const messages: ChatMsg[] = [{ role: 'system', content: system }];
     let round = 0;
-    for (const m of history) {
+    for (let hi = 0; hi < history.length; hi++) {
+      const m = history[hi];
       if (m.role === 'user') round += 1;
       if (m.role === 'user' || m.role === 'assistant') {
         const text = historyContentFor(m, { round, totalRounds });
         if (text) {
           let content = text;
-          if (m.role === 'user') content = `【第 ${round} 轮用户】\n${text}`;
-          else if (!m.init) content = `【第 ${round} 轮模型】\n${text}`;
+          if (m.role === 'user') {
+            content = `【第 ${round} 轮用户】\n${text}`;
+            if (attachText && hi === lastUserIdx) content += `\n\n${attachText}`;
+          } else if (!m.init) content = `【第 ${round} 轮模型】\n${text}`;
           messages.push({ role: m.role, content });
         }
       }
@@ -856,18 +874,28 @@ export async function estimateRequestTokens(
   const session = activeSession(mode);
   const items = session?.items ?? [];
   const totalRounds = items.filter(i => i.role === 'user').length;
+  const attachText = await buildAttachmentText(session?.attachments);
   let estRound = 0;
+  let lastUserItemIdx = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].role === 'user') {
+      lastUserItemIdx = i;
+      break;
+    }
+  }
   const historyText = items
-    .map(i => {
+    .map((i, idx) => {
       if (i.role === 'user') estRound += 1;
       const t = historyContentFor(i, { round: estRound, totalRounds });
       let text = t;
-      if (i.role === 'user' && t) text = `【第 ${estRound} 轮用户】\n${t}`;
-      else if (i.role === 'assistant' && !i.init && t) text = `【第 ${estRound} 轮模型】\n${t}`;
+      if (i.role === 'user' && t) {
+        text = `【第 ${estRound} 轮用户】\n${t}`;
+        if (attachText && idx === lastUserItemIdx) text += `\n\n${attachText}`;
+      } else if (i.role === 'assistant' && !i.init && t) text = `【第 ${estRound} 轮模型】\n${t}`;
       return { role: i.role, text };
     })
     .filter(i => i.text)
-    .map(i => `${i.role === 'user' ? '用户' : '助手'}: ${i.text}`)
+    .map(i => `${i.role === 'user' ? '用户' : '模型'}: ${i.text}`)
     .join('\n');
   let systemText = '';
   let error: string | undefined;
@@ -904,11 +932,18 @@ export async function deleteMessage(mode: ChatMode, id: string): Promise<void> {
   if (!session) return;
   const idx = session.items.findIndex(i => i.id === id);
   if (idx < 0) return;
-  const removed = session.items[idx];
-  // 删除消息时自动撤回这条消息里已应用的修改
-  const res = await undoItemChanges(removed);
-  if (res.undone > 0) toast(`已自动撤回该消息中的 ${res.undone} 处修改`, res.errors.length ? 'warning' : 'success');
-  session.items.splice(idx, 1);
+  // 删除这条消息以及它后面的全部消息(对话从这一点往后截断),并自动撤回这些消息里已应用的修改
+  const removedItems = session.items.slice(idx);
+  let undone = 0;
+  const errors: string[] = [];
+  for (const removed of removedItems) {
+    const r = await undoItemChanges(removed);
+    undone += r.undone;
+    errors.push(...r.errors);
+  }
+  if (undone > 0) toast(`已自动撤回 ${undone} 处修改`, errors.length ? 'warning' : 'success');
+  session.items.splice(idx);
+  session.updatedAt = Date.now();
   await saveChatState();
 }
 
@@ -1013,6 +1048,46 @@ export async function setSessionWorldbookFilter(mode: ChatMode, keys: string[] |
   else session.worldbookFilter = [...new Set(keys)];
   session.updatedAt = Date.now();
   await saveChatState();
+}
+
+/** 设置当前会话随消息附加的完整内容键 */
+export async function setSessionAttachments(mode: ChatMode, keys: string[]): Promise<void> {
+  const session = ensureSession(mode);
+  const clean = [...new Set(keys.filter(k => k === 'mvuRule' || k === 'varTemplates'))];
+  if (clean.length) session.attachments = clean;
+  else delete session.attachments;
+  session.updatedAt = Date.now();
+  await saveChatState();
+}
+
+function formatTplForAttach(label: string, tpl: { json: Record<string, unknown>; meaning: string; rule: string }): string {
+  const hasAny = Object.keys(tpl.json ?? {}).length || tpl.meaning.trim() || tpl.rule.trim();
+  if (!hasAny) return '';
+  const parts = [label + ':'];
+  if (Object.keys(tpl.json ?? {}).length) parts.push(`  结构: ${JSON.stringify(tpl.json)}`);
+  if (tpl.meaning.trim()) parts.push(`  含义: ${tpl.meaning}`);
+  if (tpl.rule.trim()) parts.push(`  规则: ${tpl.rule}`);
+  return parts.join('\n');
+}
+
+/** 生成「附加完整内容」文本(供随用户消息发送) */
+export async function buildAttachmentText(keys: string[] | undefined): Promise<string> {
+  if (!keys?.length) return '';
+  const blocks: string[] = [];
+  if (keys.includes('mvuRule')) {
+    const manual = currentCharMvuRule().trim();
+    const auto = manual ? '' : (await collectMvuRulesText().catch(() => '')).trim();
+    const text = manual || auto;
+    blocks.push(`【附加内容：MVU 变量规则（完整）】\n${text || '(当前没有可用的 MVU 变量规则)'}`);
+  }
+  if (keys.includes('varTemplates')) {
+    const g = formatTplForAttach('全局模板', memory.varTemplates.global);
+    const c = formatTplForAttach('角色模板', memory.varTemplates.char);
+    const ch = formatTplForAttach('聊天模板', memory.varTemplates.chat);
+    const all = [g, c, ch].filter(Boolean).join('\n\n');
+    blocks.push(`【附加内容：自定义变量模板（完整）】\n${all || '(当前没有配置自定义变量模板)'}`);
+  }
+  return blocks.join('\n\n');
 }
 
 export async function clearThread(mode: ChatMode): Promise<void> {

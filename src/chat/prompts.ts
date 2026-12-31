@@ -240,7 +240,7 @@ export function currentSettingsText(includeTemplates = false): string {
     if (c) lines.push(c);
     if (chT) lines.push(chT);
     const manual = currentCharMvuRule().trim();
-    lines.push(`当前 MVU 变量规则: ${manual ? clip(manual, 4000) : '(未手动填写)'}`);
+    lines.push(`当前 MVU 变量规则: ${manual || '(未手动填写)'}`);
   }
   return lines.join('\n');
 }
@@ -349,8 +349,8 @@ function formatVarTemplate(label: string, tpl: { json: Record<string, unknown>; 
   if (!hasAny) return '';
   const parts: string[] = [`${label}:`];
   if (Object.keys(tpl.json ?? {}).length) parts.push(`  结构: ${JSON.stringify(tpl.json)}`);
-  if (tpl.meaning.trim()) parts.push(`  含义: ${clip(tpl.meaning, 3000)}`);
-  if (tpl.rule.trim()) parts.push(`  规则: ${clip(tpl.rule, 3000)}`);
+  if (tpl.meaning.trim()) parts.push(`  含义: ${tpl.meaning}`);
+  if (tpl.rule.trim()) parts.push(`  规则: ${tpl.rule}`);
   return parts.join('\n');
 }
 

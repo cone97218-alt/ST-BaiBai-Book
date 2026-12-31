@@ -3,6 +3,7 @@
  * 摘要链路只读「被激活的条目」;这里要给 AI 看整本,便于拆分变量规则与剧情字段。
  */
 import { apiSettings } from '@/api/settings';
+import { diffLines } from './diff';
 import { getContext } from '@/st/context';
 import { ttStoreGet, ttStoreSet } from '@/st/tauritavern';
 import type { WorldbookEdit } from './types';
@@ -320,6 +321,28 @@ export async function applyWorldbookEdits(edits: WorldbookEdit[]): Promise<Apply
       else errors.push(`${world}: 没找到条目「${edit.entry}」`);
     }
     if (!matched.size) continue;
+
+    // 记录每条改写/删除的「删了哪些行、加了哪些行」,供后续历史摘要告诉模型它上一轮改了什么
+    const compact = (lines: string[]): string[] =>
+      lines
+        .map(x => x.trim())
+        .filter(Boolean)
+        .map(x => (x.length > 300 ? `${x.slice(0, 300)}…` : x))
+        .slice(0, 80);
+    for (const edit of list) {
+      if (!matched.has(edit.entry)) continue;
+      const origRaw = original.find(raw => entryNames(raw).includes(edit.entry));
+      const origContent =
+        origRaw && typeof origRaw === 'object' ? String((origRaw as Record<string, unknown>).content ?? '') : '';
+      if (edit.action === 'rewrite') {
+        const lines = diffLines(origContent, edit.content);
+        edit.diffRemoved = compact(lines.filter(l => l.type === 'del').map(l => l.text));
+        edit.diffAdded = compact(lines.filter(l => l.type === 'add').map(l => l.text));
+      } else if (edit.action === 'delete') {
+        edit.diffRemoved = compact(origContent.replace(/\r\n?/g, '\n').split('\n'));
+        edit.diffAdded = [];
+      }
+    }
 
     const applyTo = (wb: unknown[]): unknown[] =>
       wb

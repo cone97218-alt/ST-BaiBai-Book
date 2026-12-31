@@ -39,6 +39,9 @@ export interface WorldbookEdit {
   content: string;
   /** 为什么改/禁用/删除 */
   reason: string;
+  /** 写回时记录的变化摘要(删除/新增的行,供后续历史告诉模型改了什么) */
+  diffRemoved?: string[];
+  diffAdded?: string[];
 }
 
 export interface InitResult {

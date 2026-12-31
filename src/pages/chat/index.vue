@@ -37,8 +37,10 @@ import {
   regenerate,
   sendMessage,
   sessionsForMode,
+  buildAttachmentText,
   setChatMode,
   setItemCarry,
+  setSessionAttachments,
   setSessionWorldbookFilter,
   stopChat,
   switchSession,
@@ -587,6 +589,43 @@ async function onDeleteSession(): Promise<void> {
   await deleteSession(chatState.mode, id);
 }
 
+/* ============ 附加完整内容(输入框上方) ============ */
+const attachOpen = ref(false);
+const attachDraft = reactive<Record<string, boolean>>({});
+const attachPreview = ref('');
+const attachPreviewLoading = ref(false);
+const currentAttachments = computed(() => activeSession(chatState.mode)?.attachments ?? []);
+const attachCount = computed(() => currentAttachments.value.length);
+const ATTACH_OPTIONS = [
+  { key: 'mvuRule', label: 'MVU 变量规则（完整）', hint: '当前角色手动填写的规则；没有时附上自动读取的 [mvu_update] 规则' },
+  { key: 'varTemplates', label: '自定义变量模板（完整）', hint: '全局 / 角色 / 聊天三层模板的结构、含义、规则' },
+];
+async function refreshAttachPreview(): Promise<void> {
+  const keys = ATTACH_OPTIONS.map(o => o.key).filter(k => attachDraft[k] === true);
+  attachPreviewLoading.value = true;
+  try {
+    attachPreview.value = await buildAttachmentText(keys);
+  } finally {
+    attachPreviewLoading.value = false;
+  }
+}
+function openAttachPicker(): void {
+  attachOpen.value = true;
+  for (const k of Object.keys(attachDraft)) delete attachDraft[k];
+  for (const o of ATTACH_OPTIONS) attachDraft[o.key] = currentAttachments.value.includes(o.key);
+  void refreshAttachPreview();
+}
+function toggleAttach(key: string, checked: boolean): void {
+  attachDraft[key] = checked;
+  void refreshAttachPreview();
+}
+async function saveAttachPicker(): Promise<void> {
+  const keys = ATTACH_OPTIONS.map(o => o.key).filter(k => attachDraft[k] === true);
+  await setSessionAttachments(chatState.mode, keys);
+  attachOpen.value = false;
+  scheduleTokenEstimate();
+}
+
 /* ============ 带入下一轮(初始化结果按块选择) ============ */
 function isCarried(item: ChatItem, key: string): boolean {
   return !!item.carryKeys?.includes(key);
@@ -687,6 +726,7 @@ watch(
     () => apiSettings.chatSpoilerGuard,
     () => apiSettings.chatAllowSettingsEdit,
     () => (wbFilter.value ?? ['__all__']).join(','),
+    () => (currentAttachments.value ?? []).join(','),
   ],
   () => scheduleTokenEstimate(),
 );
@@ -1235,6 +1275,16 @@ watch(
           <Icon name="checklist" />
           <span>世界书：{{ wbFilterLabel }}</span>
         </button>
+        <button
+          type="button"
+          class="bbs-chat-wb-filter"
+          :class="{ 'is-on': attachCount > 0 }"
+          title="附加完整内容（MVU 变量规则 / 自定义变量模板）随下一条消息发送"
+          @click="openAttachPicker"
+        >
+          <Icon name="summary" />
+          <span>附加{{ attachCount ? `：${attachCount} 项` : '' }}</span>
+        </button>
         <span v-if="carriedCount" class="bbs-chat-carry-hint" title="上一轮初始化结果里勾选了「带入下一轮」的内容,会一起发给 AI">已带入 {{ carriedCount }} 项</span>
         <span class="bbs-chat-foot-tokens" :title="tokenTitle">{{ tokenLabel }}</span>
       </div>
@@ -1323,6 +1373,37 @@ watch(
 
         <footer class="bbs-modal-foot">
           <button class="bbs-btn bbs-btn-primary" type="button" @click="settingsOpen = false">完成</button>
+        </footer>
+      </div>
+    </ModalMask>
+
+    <ModalMask :open="attachOpen" @close="attachOpen = false">
+      <div class="bbs-modal bbs-chat-wb-modal" role="dialog" aria-modal="true" aria-label="附加完整内容">
+        <header class="bbs-modal-head">
+          <span class="bbs-modal-title">附加完整内容</span>
+          <button class="bbs-item-act" type="button" title="关闭" @click="attachOpen = false"><Icon name="close" /></button>
+        </header>
+        <p class="bbs-modal-hint">勾选的内容会以完整全文附在下一条用户消息后面一起发给 AI；只对本会话生效，可随时回来取消。</p>
+        <div class="bbs-chat-attach-list">
+          <label v-for="o in ATTACH_OPTIONS" :key="o.key" class="bbs-chat-attach-row">
+            <input
+              type="checkbox"
+              :checked="attachDraft[o.key] === true"
+              @change="toggleAttach(o.key, ($event.target as HTMLInputElement).checked)"
+            />
+            <span class="bbs-chat-attach-text">
+              <span class="bbs-chat-attach-label">{{ o.label }}</span>
+              <span class="bbs-chat-attach-hint">{{ o.hint }}</span>
+            </span>
+          </label>
+        </div>
+        <div class="bbs-chat-attach-preview">
+          <div class="bbs-chat-wb-label">附加内容预览（完整）</div>
+          <pre class="bbs-chat-code">{{ attachPreviewLoading ? '读取中…' : attachPreview || '（未勾选任何内容）' }}</pre>
+        </div>
+        <footer class="bbs-modal-foot">
+          <button class="bbs-btn" type="button" @click="attachOpen = false">取消</button>
+          <button class="bbs-btn bbs-btn-primary" type="button" @click="saveAttachPicker">保存</button>
         </footer>
       </div>
     </ModalMask>
@@ -1950,8 +2031,52 @@ watch(
   cursor: pointer;
   white-space: nowrap;
 }
-.bbs-chat-wb-filter:hover {
+.bbs-chat-wb-filter:hover,
+.bbs-chat-wb-filter.is-on {
   color: var(--bbs-accent);
+}
+.bbs-chat-attach-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bbs-chat-attach-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--bbs-line);
+  border-radius: var(--bbs-radius-sm);
+  background: var(--bbs-surface-2);
+  cursor: pointer;
+}
+.bbs-chat-attach-row input[type='checkbox'] {
+  margin-top: 2px;
+}
+.bbs-chat-attach-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.bbs-chat-attach-label {
+  font-size: 13px;
+  color: var(--bbs-ink);
+}
+.bbs-chat-attach-hint {
+  font-size: 11.5px;
+  color: var(--bbs-ink-muted);
+  line-height: 1.45;
+}
+.bbs-chat-attach-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bbs-chat-attach-preview .bbs-chat-code {
+  max-height: 34vh;
+  overflow: auto;
+  margin: 0;
 }
 .bbs-chat-wb-filter .bbs-icon {
   font-size: 12px;

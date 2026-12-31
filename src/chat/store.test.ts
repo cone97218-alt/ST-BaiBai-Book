@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as context from '@/st/context';
 import type { STContext } from '@/st/context';
-import { chatState, deleteSession, historyContentFor, loadChatState, newSession, saveChatState, setSessionWorldbookFilter, switchSession } from './store';
+import { chatState, deleteMessage, deleteSession, historyContentFor, loadChatState, newSession, saveChatState, setSessionWorldbookFilter, switchSession } from './store';
 import type { ChatItem } from './types';
 
 const memByChat: Record<string, Record<string, unknown>> = {};
@@ -214,7 +214,8 @@ describe('historyContentFor(多轮对话历史)', () => {
     expect(text).toContain('字段表(1 项)');
     expect(text).toContain('- a: 字段a');
     expect(text).toContain('世界书改写(共 2 条; 已写回 0 条, 未写回 2 条)');
-    expect(text).toContain('新内容: 只剩剧情');
+    expect(text).toContain('改写后的新内容全文');
+    expect(text).toContain('只剩剧情');
     expect(text).toContain('处理说明');
     expect(() => JSON.parse(text)).toThrow();
   });
@@ -226,14 +227,15 @@ describe('historyContentFor(多轮对话历史)', () => {
     expect(text).not.toContain('上上轮');
     expect(text).not.toContain('上一轮');
     expect(text).toContain('字段表: 1 项(a)');
-    expect(text).not.toContain('新内容: 只剩剧情');
+    expect(text).not.toContain('改写后的新内容全文');
   });
 
   it('已写回条目不重复贴新内容', () => {
     const item = initItem({ worldbookApplied: { '书A::条目1': true } });
     const text = historyContentFor(item, { round: 3, totalRounds: 3 });
     expect(text).toContain('书A › 条目1(禁用, 已写回');
-    expect(text).toContain('书A › 条目2(改写, 未写回) 新内容: 只剩剧情');
+    expect(text).toContain('书A › 条目2(改写, 未写回)');
+    expect(text).toContain('改写后的新内容全文');
   });
 
   it('已写入设置(规则/变量模板)不重复贴内容,提示去看当前设置', () => {
@@ -328,5 +330,36 @@ describe('执行反馈', () => {
       proposal: { command: "_.set('a',1);", explanation: '改好', floor: 1, oldCommand: '', applied: true },
     } as unknown as ChatItem;
     expect(historyContentFor(prop)).toContain('用户已执行：确认覆盖并写回了该楼变量命令');
+  });
+});
+
+describe('删除消息级联截断', () => {
+  it('删除某条消息会把它和后面的消息一起删掉', async () => {
+    setupTt();
+    memByChat['chat-1'] = {
+      threads: {
+        version: 2,
+        sessions: [
+          {
+            id: 's1',
+            mode: 'free',
+            title: '会话',
+            items: [
+              { id: 'u1', role: 'user', content: '1', at: 1 },
+              { id: 'a1', role: 'assistant', content: '2', at: 2 },
+              { id: 'u2', role: 'user', content: '3', at: 3 },
+              { id: 'a2', role: 'assistant', content: '4', at: 4 },
+            ],
+            createdAt: 1,
+            updatedAt: 4,
+          },
+        ],
+        active: { free: 's1', correct: '', init: '' },
+      },
+    };
+    await loadChatState(true);
+    chatState.mode = 'free';
+    await deleteMessage('free', 'u2');
+    expect(chatState.sessions[0].items.map(i => i.id)).toEqual(['u1', 'a1']);
   });
 });
