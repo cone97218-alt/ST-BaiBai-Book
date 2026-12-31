@@ -314,14 +314,7 @@ export async function applyWorldbookEdits(edits: WorldbookEdit[]): Promise<Apply
           } else {
             next.content = hit.content;
           }
-          // 不再自动改标题(以前加【柏宝书】前缀会引发匹配/撤回/勾选等一系列问题);
-          // 只有历史数据显式带 newTitle 时才按它改名。
-          const explicitTitle = (hit.newTitle ?? '').trim();
-          if (explicitTitle) {
-            if (Object.prototype.hasOwnProperty.call(r, 'comment')) next.comment = explicitTitle;
-            if (Object.prototype.hasOwnProperty.call(r, 'name')) next.name = explicitTitle;
-            if (!Object.prototype.hasOwnProperty.call(r, 'comment') && !Object.prototype.hasOwnProperty.call(r, 'name')) next.name = explicitTitle;
-          }
+          // 写回只改正文/禁用/删除,不改条目标题
           return next;
         })
         .filter(Boolean);
@@ -435,4 +428,60 @@ export async function undoWorldbookLogEntry(id: string): Promise<{ ok: boolean; 
   entry.undoneAt = Date.now();
   apiSettings.worldbookLog = [...apiSettings.worldbookLog];
   return { ok: true };
+}
+
+
+/**
+ * 清理旧版本遗留的【柏宝书】标题前缀(只还原标题,不改正文/启用状态)。
+ * 用于旧数据:之前写回时标题被自动加了前缀,现在不再加前缀,提供一键还原。
+ */
+export async function stripLegacyWorldbookTitlePrefixes(): Promise<{ ok: boolean; fixed: number; errors: string[] }> {
+  const th = getTh();
+  if (!th || typeof th.getWorldbook !== 'function') {
+    return { ok: false, fixed: 0, errors: ['没检测到酒馆助手的世界书接口'] };
+  }
+  const worlds = characterWorldbookNames(th);
+  if (!worlds.length) return { ok: false, fixed: 0, errors: ['当前角色没有绑定世界书'] };
+  let fixed = 0;
+  const errors: string[] = [];
+  for (const world of worlds) {
+    let list: unknown[] = [];
+    try {
+      list = (await th.getWorldbook(world)) ?? [];
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(list)) continue;
+    const needs = list.some(raw => {
+      if (!raw || typeof raw !== 'object') return false;
+      const r = raw as Record<string, unknown>;
+      return [r.comment, r.name].some(v => typeof v === 'string' && /^【柏宝书】/.test(v));
+    });
+    if (!needs) continue;
+    let count = 0;
+    const applyTo = (wb: unknown[]): unknown[] =>
+      wb.map(raw => {
+        if (!raw || typeof raw !== 'object') return raw;
+        const r = raw as Record<string, unknown>;
+        const next: Record<string, unknown> = { ...r };
+        let changed = false;
+        if (typeof r.comment === 'string' && /^【柏宝书】/.test(r.comment)) {
+          next.comment = stripBaibaiTitlePrefix(r.comment);
+          changed = true;
+        }
+        if (typeof r.name === 'string' && /^【柏宝书】/.test(r.name)) {
+          next.name = stripBaibaiTitlePrefix(r.name);
+          changed = true;
+        }
+        if (changed) count += 1;
+        return changed ? next : raw;
+      });
+    try {
+      await writeWorldbook(th, world, applyTo);
+      fixed += count;
+    } catch (e) {
+      errors.push(`${world}: 还原标题失败(${e instanceof Error ? e.message : String(e)})`);
+    }
+  }
+  return { ok: errors.length === 0 && fixed > 0, fixed, errors };
 }

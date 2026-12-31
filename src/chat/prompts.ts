@@ -457,7 +457,6 @@ export function parseInitOutput(raw: string): InitResult | null {
             entry: asString(r['条目'] ?? r.entry ?? r.name),
             action,
             content: asString(r['新内容'] ?? r.content ?? r.new_content ?? r.newContent),
-            newTitle: asString(r['新标题'] ?? r.new_title ?? r.newTitle ?? r.title),
             reason: asString(r['说明'] ?? r.reason ?? r.note),
           };
         })

@@ -453,7 +453,6 @@ const initVarsRule = ref('');
 const initVarsErr = ref('');
 const initWbAction = ref<'rewrite' | 'disable' | 'delete'>('rewrite');
 const initWbContent = ref('');
-const initWbTitle = ref('');
 const initWbReason = ref('');
 function initKey(item: ChatItem, part: string): string {
   return `${item.id}:${part}`;
@@ -501,14 +500,12 @@ function startEditWb(item: ChatItem, index: number, e: WorldbookEdit): void {
   initEditKey.value = initKey(item, `wb:${index}`);
   initWbAction.value = e.action;
   initWbContent.value = e.content;
-  initWbTitle.value = e.newTitle ?? '';
   initWbReason.value = e.reason;
 }
 async function saveEditWb(item: ChatItem, index: number): Promise<void> {
   await editWorldbookEdit(chatState.mode, item.id, index, {
     action: initWbAction.value,
     content: initWbContent.value.trim(),
-    newTitle: initWbTitle.value.trim() || undefined,
     reason: initWbReason.value.trim(),
   });
   cancelInitEdit();

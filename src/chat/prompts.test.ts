@@ -59,8 +59,8 @@ describe('parseInitOutput', () => {
     });
     const r = parseInitOutput(raw);
     expect(r!.worldbookEdits).toEqual([
-      { world: '书A', entry: '变量规则', action: 'disable', content: '', newTitle: '', reason: '已搬到柏宝书' },
-      { world: '书A', entry: '人物设定', action: 'rewrite', content: '只剩剧情设定', newTitle: '', reason: '删掉规则段' },
+      { world: '书A', entry: '变量规则', action: 'disable', content: '', reason: '已搬到柏宝书' },
+      { world: '书A', entry: '人物设定', action: 'rewrite', content: '只剩剧情设定', reason: '删掉规则段' },
     ]);
   });
 

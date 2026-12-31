@@ -841,3 +841,13 @@
 - `worldbook.ts` 新增 `undoWorldbookLogEntry(id)`:按记录的 backupId + 世界书/条目恢复并标记已撤回。
 - 设置页新增折叠区「世界书修改记录」:列出时间、世界书 › 条目、操作、可撤回/已撤回;每条未撤回的有「撤回」按钮;可清空记录(不撤回世界书)。不加额外小标签,避免界面冗杂。
 - 测试:worldbook.test.ts 新增单条撤回记录用例;全量 21 文件 312 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;版本 1.5.16。
+
+---
+
+## 66. 彻底清理标题前缀逻辑 + 一键还原旧标题前缀（2026-12-31）
+
+- 删除残留的 newTitle/新标题 逻辑:WorldbookEdit 去掉 newTitle 字段;parseInitOutput 不再解析「新标题」;applyWorldbookEdits 不再做任何标题改名;对话页编辑世界书改写去掉 newTitle 草稿。写回只改正文/禁用/删除,标题永远保持原样。
+- 新增 `stripLegacyWorldbookTitlePrefixes()`(chat/worldbook.ts):扫描当前角色绑定世界书,把以【柏宝书】开头的条目标题还原成原名(只改标题,不改正文与启用状态),兼容 comment/name 两种字段。
+- 设置页「世界书修改记录」区新增按钮「还原旧标题前缀」(带确认弹窗),用于清理旧版本写回留下的前缀。
+- 撤回/过滤仍保留对旧前缀的兼容匹配(按 uid 优先、无 uid 剥前缀),方便旧数据撤回。
+- 测试:worldbook.test.ts 更新断言并新增还原旧前缀用例;全量 21 文件 313 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;版本 1.5.17。

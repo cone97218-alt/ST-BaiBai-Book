@@ -37,8 +37,6 @@ export interface WorldbookEdit {
   action: 'rewrite' | 'disable' | 'delete';
   /** 改写后的新内容;禁用/删除时可为空 */
   content: string;
-  /** 禁用/改写时可选的新标题(例如标记已由柏宝书接管) */
-  newTitle?: string;
   /** 为什么改/禁用/删除 */
   reason: string;
 }

@@ -34,7 +34,7 @@ import { computeMigrationPlan, runHoraeMigration, type MigrationPlan } from '@/m
 import { ui, THEMES, ORB_SHAPES, type NavPosition } from '@/state/ui';
 import { uploadOrbImage } from '@/st/upload';
 import { toast } from '@/st/toast';
-import { undoWorldbookLogEntry } from '@/chat/worldbook';
+import { stripLegacyWorldbookTitlePrefixes, undoWorldbookLogEntry } from '@/chat/worldbook';
 import { versionedAssetUrl } from '@/version';
 import { computed, nextTick, onMounted, ref } from 'vue';
 
@@ -290,6 +290,21 @@ function fmtWbLogTime(at: number): string {
   const d = new Date(at);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+const wbLegacyCleanOpen = ref(false);
+const wbLegacyCleaning = ref(false);
+async function runStripLegacyTitles(): Promise<void> {
+  wbLegacyCleanOpen.value = false;
+  if (wbLegacyCleaning.value) return;
+  wbLegacyCleaning.value = true;
+  try {
+    const res = await stripLegacyWorldbookTitlePrefixes();
+    if (res.fixed > 0) toast(`已还原 ${res.fixed} 条条目的标题前缀`, res.errors.length ? 'warning' : 'success');
+    else if (res.errors.length) toast(res.errors[0], 'error');
+    else toast('没有需要还原的标题前缀', 'info');
+  } finally {
+    wbLegacyCleaning.value = false;
+  }
 }
 async function onUndoWorldbookLog(e: WorldbookLogEntry): Promise<void> {
   if (wbLogUndoing.value) return;
@@ -1575,9 +1590,16 @@ function exportPublicApiDocument() {
       <!-- 自定义清洗标签 -->
       <Collapsible title="世界书修改记录" :open="false">
         <p class="bbs-field-hint">柏宝书写回世界书时自动记录(哪本世界书、哪条、什么操作、什么时候);点「撤回」按备份恢复该条目。最多保留 200 条。</p>
-        <div v-if="apiSettings.worldbookLog.length" class="bbs-wblog-bar">
-          <span class="bbs-field-label">共 {{ apiSettings.worldbookLog.length }} 条</span>
-          <button class="bbs-btn bbs-btn-sm" type="button" @click="clearWorldbookLog">清空记录</button>
+        <div class="bbs-wblog-bar">
+          <span class="bbs-field-label">{{ apiSettings.worldbookLog.length ? `共 ${apiSettings.worldbookLog.length} 条` : '' }}</span>
+          <span class="bbs-wblog-btns">
+            <button class="bbs-btn bbs-btn-sm" type="button" :disabled="wbLegacyCleaning" @click="wbLegacyCleanOpen = true">
+              还原旧标题前缀
+            </button>
+            <button v-if="apiSettings.worldbookLog.length" class="bbs-btn bbs-btn-sm" type="button" @click="clearWorldbookLog">
+              清空记录
+            </button>
+          </span>
         </div>
         <ul v-if="apiSettings.worldbookLog.length" class="bbs-wblog-list">
           <li v-for="e in apiSettings.worldbookLog" :key="e.id" class="bbs-wblog-item" :class="{ 'is-undone': e.undone }">
@@ -2525,6 +2547,14 @@ function exportPublicApiDocument() {
         </div>
       </div>
     </ModalMask>
+    <ConfirmDialog
+      v-model:open="wbLegacyCleanOpen"
+      title="还原旧标题前缀"
+      confirm-text="还原"
+      @confirm="runStripLegacyTitles"
+    >
+      将把当前角色绑定世界书里所有以「【柏宝书】」开头的条目标题还原成原名(只改标题,不改正文和启用状态)。继续吗?
+    </ConfirmDialog>
   </section>
 </template>
 
@@ -3966,6 +3996,12 @@ function exportPublicApiDocument() {
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 6px;
+}
+.bbs-wblog-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 .bbs-wblog-list {
   margin: 0;

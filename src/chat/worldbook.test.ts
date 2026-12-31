@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiSettings } from '@/api/settings';
-import { applyWorldbookEdits, isDynamicMacro, readFullWorldbooks, restoreWorldbookBackup, stripBaibaiTitlePrefix, undoWorldbookLogEntry, worldbookEntryAllowed, worldbookEntryKey } from './worldbook';
+import { applyWorldbookEdits, isDynamicMacro, readFullWorldbooks, restoreWorldbookBackup, stripBaibaiTitlePrefix, stripLegacyWorldbookTitlePrefixes, undoWorldbookLogEntry, worldbookEntryAllowed, worldbookEntryKey } from './worldbook';
 
 const mem: Record<string, unknown> = {};
 
@@ -42,6 +42,7 @@ function setupWorldbook(entries: Record<string, unknown>[]): { update: ReturnTyp
   });
   const w = (globalThis as unknown as { window: Record<string, unknown> }).window ?? {};
   w.TavernHelper = {
+    getCharWorldbookNames: () => ({ primary: '书A', additional: [] }),
     getWorldbook: async (_name: string) => JSON.parse(JSON.stringify(entries)),
     updateWorldbookWith: update,
   };
@@ -97,11 +98,11 @@ describe('applyWorldbookEdits 写回世界书', () => {
     setupWorldbook(entries);
     const res = await applyWorldbookEdits([
       { world: '书A', entry: '变量规则', action: 'delete', content: '', reason: '' },
-      { world: '书A', entry: '人物设定', action: 'disable', content: '', newTitle: '已由柏宝书接管:人物设定', reason: '' },
+      { world: '书A', entry: '人物设定', action: 'disable', content: '', reason: '' },
     ]);
     expect(res.ok).toBe(true);
     expect(entries).toHaveLength(1);
-    expect(entries[0]).toMatchObject({ name: '已由柏宝书接管:人物设定', enabled: false, uid: 2 });
+    expect(entries[0]).toMatchObject({ name: '人物设定', enabled: false, uid: 2 });
 
     const undo = await restoreWorldbookBackup(res.backupId!, [
       { world: '书A', entry: '变量规则' },
@@ -278,5 +279,21 @@ describe('世界书修改记录单条撤回', () => {
     expect(apiSettings.worldbookLog.find(e => e.id === 'log1')?.undone).toBe(true);
     expect(apiSettings.worldbookLog.find(e => e.id === 'log2')?.undone).toBeFalsy();
     apiSettings.worldbookLog = [];
+  });
+});
+
+describe('清理旧【柏宝书】标题前缀', () => {
+  it('只还原标题,不改正文和启用状态', async () => {
+    setupTt();
+    const entries = [
+      { name: '【柏宝书】变量规则', content: '内容', enabled: false, uid: 1 },
+      { name: '人物设定', content: '设定', enabled: true, uid: 2 },
+    ];
+    setupWorldbook(entries);
+    const res = await stripLegacyWorldbookTitlePrefixes();
+    expect(res.ok).toBe(true);
+    expect(res.fixed).toBe(1);
+    expect(entries[0]).toMatchObject({ name: '变量规则', content: '内容', enabled: false });
+    expect(entries[1]).toMatchObject({ name: '人物设定', enabled: true });
   });
 });
