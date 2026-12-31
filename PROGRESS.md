@@ -1057,3 +1057,15 @@
   - 变量页 MVU 页签顶部新增「复制诊断」小按钮（一键复制同一份报告）。
   - 内置对话 AI：`chat/prompts.ts` 的 `currentSettingsText()` 末尾附「最近诊断日志（最近 10 条）」，问内置 AI 时它能直接看到最近摘要/MVU 写回/跳过原因。
 - **测试**：新增 `src/core/diag.test.ts`（3 例：分级与最近文本、报告含环境头与截断、清空）；全量 22 文件 331 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.34；已 commit 并 push 到 `main`。
+
+---
+
+## 84. 提示词模板（ST-Prompt-Template）条件世界书兼容修正（2027-01-01）
+
+- 背景：MVU 卡常与「提示词模板」（ST-Prompt-Template，EJS `<% %>`，`getvar('stat_data.…')` / `getwi()` 等）搭配，用函数按 MVU 当前数值条件性输出世界书条目（如徼界互娱世界书 22 条 EJS 条件条目）。柏宝书摘要/自由对话读世界书走 `engine.ts fetchWorldInfo → renderWorldInfoContent`，本就调用 `EjsTemplate.prepareContext / evalTemplate`，但有三处不兼容：
+  1. **floor 参数实际失效**：`prepareContext` 的 env 里没带 `message_id` / `runID`；ST-Prompt-Template 的 `getvar` 见 `this.runID === undefined` 会再次 `precacheVariables(this.message_id=undefined)`，把变量快照重置回「最新楼」。→ `renderWorldInfoContent` 的 env 补 `message_id: floor`、`runID`（自增）、`runType: 'bbs'`、`isDryRun: true`、`world_info: entry`。
+  2. **摘要取错时点**：原来 `refFloor` 取最后一个 target 楼（= AI 楼 N，MVU 变量是 N 楼更新**之后**的状态）；条件世界书应反映本楼事件**发生前**的状态。`fetchWorldInfo` 新增 `opts.stateFloor?: number | 'latest'`：摘要/批量补摘传 `max(0, 本段首楼 - 1)`，对话页自由对话传 `'latest'`；省略时仍取最后 target 楼。
+  3. **并发竞争**：ST-Prompt-Template 的 `STATE.cacheVars` 是模块级全局，多条世界书 `Promise.all` 或摘要与对话页同时求值会互相覆盖变量快照。→ 新增 `withEjsLock` 把「prepareContext + evalTemplate」串行化。
+- EJS 渲染失败会记一条 `worldbook` 级诊断日志（含条目名）。`renderWorldInfoTemplates` 开关（注入设置）仍可整体关闭 EJS/宏渲染；初始化模式继续读世界书原文（供 AI 改写，不渲染 EJS）。
+- 已知限制：全局 `EjsTemplate.evalTemplate` 固定 `STATE.isDryRun=false`，含 `setvar` 的条目每次摘要渲染仍可能写入变量（无法从外部改 dryRun）；`precacheVariables` 会顺带给未初始化变量的楼克隆上一楼变量（该插件自身行为，不保存聊天）。
+- 测试：新增 `src/memory/worldbookEjs.test.ts`（4 例：stateFloor 透传 message_id/runID + 空输出条目被丢弃、`'latest'` 不带 message_id、缺省取最后 target 楼、开关关闭保留原文）。全量 23 文件 335 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.35；已 commit 并 push 到 `main`。

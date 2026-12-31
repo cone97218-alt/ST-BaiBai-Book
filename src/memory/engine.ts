@@ -2,7 +2,7 @@ import type { ChatMsg } from '@/api/client';
 import { mainApiAvailable, requestCompletion, requestViaMainApi } from '@/api/client';
 import { apiSettings, currentCharMvuRule, engineActiveHere, getChannelForTask, getPromptModulesHere, isCustomVarsEnabledHere, isImmediateSummaryHere, isMvuTakeoverHere } from '@/api/settings';
 import type { TaskType } from '@/api/settings';
-import { diagError, diagInfo } from '@/core/diag';
+import { diagError, diagInfo, diagWarn } from '@/core/diag';
 import type { STMessage, WorldInfoEntry } from '@/st/context';
 import { getContext, getCheckWorldInfo, getEjsTemplate, setMessageText } from '@/st/context';
 import { toast } from '@/st/toast';
@@ -183,6 +183,19 @@ const HUGE_WI_CONTEXT = 1_000_000_000;
  * ⚠️ 含写变量(setvar 等)的 EJS 每次摘要会额外执行、污染状态,故给了开关让用户可关。
  * 单条失败不影响整体:退回该条上一步的文本(已展宏 / 原文),并打日志。
  */
+/**
+ * 串行化 EJS 求值:ST-Prompt-Template 的 getvar/precacheVariables 依赖它模块级的 STATE.cacheVars,
+ * 并行求值(多条世界书 Promise.all,或摘要与对话页同时读世界书)会互相覆盖变量快照。
+ * 这里用一条 promise 链把「prepareContext + evalTemplate」串起来。
+ */
+let ejsEvalChain: Promise<unknown> = Promise.resolve();
+let ejsRunSeq = 1;
+function withEjsLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = ejsEvalChain.then(fn, fn);
+  ejsEvalChain = run.then(() => undefined, () => undefined);
+  return run;
+}
+
 async function renderWorldInfoContent(content: string, entry?: WorldInfoEntry, floor?: number): Promise<string> {
   if (!apiSettings.renderWorldInfoTemplates) return content;
   const ctx = getContext();
@@ -193,11 +206,24 @@ async function renderWorldInfoContent(content: string, entry?: WorldInfoEntry, f
   const ejs = getEjsTemplate();
   if (!ejs) return text; // 未装 ST-Prompt-Template:只做了展宏
   try {
-    // 第二参 end=floor:让 getvar 以「截止该楼」的变量快照求值;undefined 时接口默认取最新楼
-    const env = await ejs.prepareContext({ world_info: entry }, floor);
-    const out = await ejs.evalTemplate(text, env);
+    const out = await withEjsLock(async () => {
+      // env 里必须带上 message_id + runID:
+      //  - message_id 决定 getvar 读哪一楼的变量快照(MVU 的 stat_data 在消息变量里);
+      //  - runID 非 undefined 时 ST-Prompt-Template 的 getvar 不会再 precacheVariables(undefined)
+      //    把缓存重置回「最新楼」——以前没带,传进来的 floor 实际被忽略,重摘旧楼时读到的都是最新值。
+      const env: Record<string, unknown> = {
+        world_info: entry,
+        runType: 'bbs',
+        runID: ejsRunSeq++,
+        isDryRun: true,
+      };
+      if (typeof floor === 'number' && Number.isFinite(floor)) env.message_id = floor;
+      const prepared = await ejs.prepareContext(env, floor);
+      return await ejs.evalTemplate(text, prepared);
+    });
     if (typeof out === 'string') text = out;
   } catch (e) {
+    diagWarn('worldbook', `世界书 EJS 渲染失败(退回未执行文本)${entry?.comment ? `: ${entry.comment}` : ''}`, String(e));
     console.log('[柏宝书] 世界书 EJS 渲染失败(退回未执行文本):', e);
   }
   return text;
@@ -289,12 +315,22 @@ export async function fetchWorldInfo(
   name1: string,
   name2: string,
   entryFilter?: (entry: WorldInfoEntry) => boolean,
+  opts?: { stateFloor?: number | 'latest' },
 ): Promise<string> {
   const scanText = buildScanText(chat, targets, name1, name2);
   if (!scanText.length) return '';
-  // 变量时点代表楼:取本批**最后一个 target 楼**(= 这段剧情结束时的状态,与「总结这段发生了什么」最匹配)。
-  // targets 为升序 chat 索引;空则 undefined(降级取最新)。EJS 里 getvar 据此读该楼的历史变量快照。
-  const refFloor = targets.length ? targets[targets.length - 1] : undefined;
+  // 变量时点代表楼(EJS 里 getvar 读该楼的消息变量快照,即 MVU 的 stat_data):
+  //  - 'latest' 或省略:取最新楼(对话页自由对话用);
+  //  - 数字:取指定楼(摘要时传「本段剧情开始前的那一楼」= targets[0]-1,读的是本楼事件发生时的状态);
+  //  - 空 targets:undefined(接口默认取最新)。
+  const refFloor =
+    opts?.stateFloor === 'latest'
+      ? undefined
+      : typeof opts?.stateFloor === 'number' && Number.isFinite(opts.stateFloor)
+        ? opts.stateFloor
+        : targets.length
+          ? targets[targets.length - 1]
+          : undefined;
   try {
     const check = await getCheckWorldInfo();
     // 降级路径拿不到条目对象,无从按条目过滤;开了会话条目勾选时宁可不带世界书,避免漏出未勾选的条目
@@ -1282,7 +1318,8 @@ async function summarizeFloorWork(
   const stateBefore = deriveMemory(chat, beforeIndex);
   const history = renderHistoryNodes(selectHistoryNodesBefore(memory.summaries, chat, beforeIndex));
 
-  const worldInfo = await fetchWorldInfo(chat, targets, ctx.name1, ctx.name2);
+  // 世界书 EJS 里的 getvar(按 MVU 变量条件筛选条目)要读「本楼事件发生前」的状态:取本段之前那一楼
+  const worldInfo = await fetchWorldInfo(chat, targets, ctx.name1, ctx.name2, undefined, { stateFloor: Math.max(0, beforeIndex - 1) });
   const charCard = fetchCharCard();
   const persona = fetchUserPersona();
 
@@ -1487,8 +1524,8 @@ async function summarizeBatchWork(
   });
   const content = segments.join('\n\n');
 
-  // 世界书按整块合并正文激活一次(省去逐楼激活)
-  const worldInfo = await fetchWorldInfo(chat, allTargets, ctx.name1, ctx.name2);
+  // 世界书按整块合并正文激活一次(省去逐楼激活);EJS 变量快照取整块开始前那一楼
+  const worldInfo = await fetchWorldInfo(chat, allTargets, ctx.name1, ctx.name2, undefined, { stateFloor: Math.max(0, beforeIndex - 1) });
   const charCard = fetchCharCard();
   const persona = fetchUserPersona();
 

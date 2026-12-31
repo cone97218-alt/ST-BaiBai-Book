@@ -325,8 +325,8 @@ export async function buildFreeChatSystem(): Promise<string> {
   try {
     const indices: number[] = [];
     for (let i = Math.max(0, chat.length - 8); i < chat.length; i++) indices.push(i);
-    // 自由对话只读当前激活的世界书条目,不做会话级条目勾选
-    const wi = await fetchWorldInfo(chat, indices, user, char);
+    // 自由对话只读当前激活的世界书条目,不做会话级条目勾选;EJS 条件条目按最新楼变量求值
+    const wi = await fetchWorldInfo(chat, indices, user, char, undefined, { stateFloor: 'latest' });
     if (wi.trim()) blocks.push(`【世界书】\n${clip(wi, 12000)}`);
   } catch {
     /* 世界书读取失败不影响对话 */
