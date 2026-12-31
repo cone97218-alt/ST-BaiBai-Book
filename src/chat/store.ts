@@ -30,6 +30,8 @@ export interface ChatSession {
   items: ChatItem[];
   createdAt: number;
   updatedAt: number;
+  /** 本会话勾选的世界书条目键(世界书::条目名);undefined = 全部 */
+  worldbookFilter?: string[];
 }
 
 export const chatState = reactive({
@@ -105,6 +107,9 @@ function normalizeStore(raw: unknown): { sessions: ChatSession[]; active: Record
         items,
         createdAt: typeof s.createdAt === 'number' ? s.createdAt : Date.now(),
         updatedAt: typeof s.updatedAt === 'number' ? s.updatedAt : Date.now(),
+        worldbookFilter: Array.isArray(s.worldbookFilter)
+          ? s.worldbookFilter.filter((x): x is string => typeof x === 'string')
+          : undefined,
       });
     }
     const rawActive = obj.active && typeof obj.active === 'object' ? (obj.active as Record<string, unknown>) : {};
@@ -288,10 +293,10 @@ export function stopChat(): void {
   abortCtrl = null;
 }
 
-async function buildSystemFor(mode: ChatMode): Promise<{ system: string; floor?: number }> {
-  if (mode === 'free') return { system: await buildFreeChatSystem() };
+async function buildSystemFor(mode: ChatMode, worldbookFilter?: string[]): Promise<{ system: string; floor?: number }> {
+  if (mode === 'free') return { system: await buildFreeChatSystem(worldbookFilter) };
   if (mode === 'correct') {
-    const res = await buildCorrectionSystem();
+    const res = await buildCorrectionSystem(worldbookFilter);
     if (!res.ok) throw new Error(res.error);
     const chat = getContext()?.chat ?? [];
     const floor = res.floor;
@@ -299,7 +304,7 @@ async function buildSystemFor(mode: ChatMode): Promise<{ system: string; floor?:
     if (!leaf) throw new Error('最新楼还没有摘要,请先摘要后再纠正变量');
     return { system: res.system, floor };
   }
-  const res = await buildInitSystem();
+  const res = await buildInitSystem(worldbookFilter);
   if (!res.ok) throw new Error(res.error);
   return { system: res.system };
 }
@@ -386,6 +391,37 @@ function splitInlineThinking(text: string): { content: string; reasoning: string
   return splitStreamingThinking(text);
 }
 
+/**
+ * 把一条会话消息还原成发给模型的历史文本。
+ * 纠正/初始化的结构化结果只存在 item.proposal / item.init 里,气泡 content 只显示简短说明;
+ * 若直接发 content,模型在后续追问里就看不到上一轮的完整 JSON(会以为没处理过)。
+ */
+export function historyContentFor(item: ChatItem): string {
+  if (item.init) {
+    const init = item.init;
+    return JSON.stringify({
+      变量规则: init.rule,
+      自定义变量: init.vars
+        ? { 结构: init.vars.json, 含义: init.vars.meaning, 规则: init.vars.rule }
+        : { 结构: {}, 含义: '', 规则: '' },
+      字段: init.fields.map(f => ({ 路径: f.path, 含义: f.meaning, 剧情相关: f.storyRelated, 备注: f.note })),
+      重复内容: init.overlaps,
+      世界书改写: init.worldbookEdits.map(e => ({
+        世界书: e.world,
+        条目: e.entry,
+        操作: e.action === 'delete' ? '删除' : e.action === 'disable' ? '禁用' : '改写',
+        新内容: e.content,
+        说明: e.reason,
+      })),
+      说明: init.note,
+    });
+  }
+  if (item.proposal) {
+    return JSON.stringify({ 说明: item.proposal.explanation, 变量命令: item.proposal.command });
+  }
+  return item.content.trim();
+}
+
 async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
   const session = sessionId ? chatState.sessions.find(s => s.id === sessionId && s.mode === mode) : activeSession(mode);
   if (!session) return;
@@ -408,13 +444,13 @@ async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
   chatState.streamingId = placeholder.id;
 
   try {
-    const { system, floor } = await buildSystemFor(mode);
+    const { system, floor } = await buildSystemFor(mode, session.worldbookFilter);
     const oldCommand = mode === 'correct' && typeof floor === 'number' ? currentLeafCommand(floor) : '';
     const history = items.slice(0, lastUserIdx + 1);
     const messages: ChatMsg[] = [{ role: 'system', content: system }];
     for (const m of history) {
       if (m.role === 'user' || m.role === 'assistant') {
-        const text = m.content.trim();
+        const text = historyContentFor(m);
         if (text) messages.push({ role: m.role, content: text });
       }
     }
@@ -503,13 +539,14 @@ export async function estimateRequestTokens(
   const session = activeSession(mode);
   const items = session?.items ?? [];
   const historyText = items
-    .filter(i => i.content.trim())
-    .map(i => `${i.role === 'user' ? '用户' : '助手'}: ${i.content}`)
+    .map(i => ({ role: i.role, text: historyContentFor(i) }))
+    .filter(i => i.text)
+    .map(i => `${i.role === 'user' ? '用户' : '助手'}: ${i.text}`)
     .join('\n');
   let systemText = '';
   let error: string | undefined;
   try {
-    const built = await buildSystemFor(mode);
+    const built = await buildSystemFor(mode, session?.worldbookFilter);
     systemText = built.system;
   } catch (e) {
     // 上下文构建失败(例如纠正变量时最新楼还没有摘要):记下原因,界面显示「—」而不是误导性的 0
@@ -595,6 +632,15 @@ export async function editAndRegenerate(mode: ChatMode, userId: string, text: st
   session.updatedAt = Date.now();
   await saveChatState();
   await generate(mode, session.id);
+}
+
+/** 设置当前会话的世界书条目勾选;传 null = 全部(不筛选) */
+export async function setSessionWorldbookFilter(mode: ChatMode, keys: string[] | null): Promise<void> {
+  const session = ensureSession(mode);
+  if (keys === null) delete session.worldbookFilter;
+  else session.worldbookFilter = [...new Set(keys)];
+  session.updatedAt = Date.now();
+  await saveChatState();
 }
 
 export async function clearThread(mode: ChatMode): Promise<void> {

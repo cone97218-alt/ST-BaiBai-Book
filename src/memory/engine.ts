@@ -282,7 +282,13 @@ function sortWorldInfoEntriesLikeST(entries: WorldInfoEntry[]): WorldInfoEntry[]
  * checkWorldInfo 取不到(旧版/路径变动)→ 降级到 getWorldInfoPrompt(不过滤,但摘要照常带书,不崩)。
  * 无激活条目 / 角色卡无世界书 / 出错 → 返回空串(不影响摘要正常运行)。
  */
-export async function fetchWorldInfo(chat: STMessage[], targets: number[], name1: string, name2: string): Promise<string> {
+export async function fetchWorldInfo(
+  chat: STMessage[],
+  targets: number[],
+  name1: string,
+  name2: string,
+  entryFilter?: (entry: WorldInfoEntry) => boolean,
+): Promise<string> {
   const scanText = buildScanText(chat, targets, name1, name2);
   if (!scanText.length) return '';
   // 变量时点代表楼:取本批**最后一个 target 楼**(= 这段剧情结束时的状态,与「总结这段发生了什么」最匹配)。
@@ -290,7 +296,8 @@ export async function fetchWorldInfo(chat: STMessage[], targets: number[], name1
   const refFloor = targets.length ? targets[targets.length - 1] : undefined;
   try {
     const check = await getCheckWorldInfo();
-    if (!check) return await fetchWorldInfoViaPrompt(scanText, refFloor); // 降级:拿不到条目对象,无从过滤
+    // 降级路径拿不到条目对象,无从按条目过滤;开了会话条目勾选时宁可不带世界书,避免漏出未勾选的条目
+    if (!check) return entryFilter ? '' : await fetchWorldInfoViaPrompt(scanText, refFloor);
 
     const res = await check(scanText, HUGE_WI_CONTEXT, true);
     const activated = res?.allActivatedEntries;
@@ -303,7 +310,7 @@ export async function fetchWorldInfo(chat: STMessage[], targets: number[], name1
     // 逐条渲染(展宏 + 执行 EJS),让「按好感度切换人设」等动态条目拿到成品而非原文;变量按 refFloor 取历史值
     const chunks = await Promise.all(
       entries
-        .filter(e => e && !isWorldInfoEntryExcluded(e))
+        .filter(e => e && !isWorldInfoEntryExcluded(e) && (!entryFilter || entryFilter(e)))
         .map(e => renderWorldInfoContent(typeof e.content === 'string' ? e.content : '', e, refFloor)),
     );
     return joinWorldInfoChunks(chunks);

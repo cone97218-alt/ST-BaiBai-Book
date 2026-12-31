@@ -323,10 +323,13 @@ export async function collectMvuUpdateEntries(): Promise<MvuEntry[]> {
   return out;
 }
 
-/** 自动读到的规则正文(各条目内容拼接);读不到返回空串 */
-export async function collectMvuRulesText(): Promise<string> {
+/** 自动读到的规则正文(各条目内容拼接);读不到返回空串;可传条目过滤(对话会话勾选) */
+export async function collectMvuRulesText(filter?: (world: string, name: string) => boolean): Promise<string> {
   const entries = await collectMvuUpdateEntries();
-  return entries.map(e => e.content).join('\n\n');
+  return entries
+    .filter(e => !filter || filter(e.world, e.name))
+    .map(e => e.content)
+    .join('\n\n');
 }
 
 /* ============ 当前 MVU 变量(提示词输入用) ============ */

@@ -112,6 +112,44 @@ describe('applyWorldbookEdits 写回世界书', () => {
     expect(entries.find(e => e.uid === 2)).toMatchObject({ name: '人物设定', content: '设定', enabled: true });
   });
 
+  it('条目没有 uid 时撤回也能还原标题与内容(标题被加了【柏宝书】前缀)', async () => {
+    setupTt();
+    const entries = [
+      { name: '变量规则', content: '旧规则', enabled: true },
+      { name: '人物设定', content: '规则 + 剧情', enabled: true },
+    ];
+    setupWorldbook(entries);
+    const res = await applyWorldbookEdits([
+      { world: '书A', entry: '变量规则', action: 'rewrite', content: '新规则', reason: '' },
+      { world: '书A', entry: '人物设定', action: 'disable', content: '', reason: '' },
+    ]);
+    expect(res.ok).toBe(true);
+    expect(entries[0]).toMatchObject({ name: '【柏宝书】变量规则', content: '新规则' });
+    expect(entries[1]).toMatchObject({ name: '【柏宝书】人物设定', enabled: false });
+
+    const undo = await restoreWorldbookBackup(res.backupId!, [
+      { world: '书A', entry: '变量规则' },
+      { world: '书A', entry: '人物设定' },
+    ]);
+    expect(undo.ok).toBe(true);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({ name: '变量规则', content: '旧规则', enabled: true });
+    expect(entries[1]).toMatchObject({ name: '人物设定', content: '规则 + 剧情', enabled: true });
+  });
+
+  it('ST 原始 comment 标题格式:撤回还原 comment 标题', async () => {
+    setupTt();
+    const entries = [{ comment: '旧标题', content: '旧内容', disable: false, uid: 7 }];
+    setupWorldbook(entries);
+    const res = await applyWorldbookEdits([{ world: '书A', entry: '旧标题', action: 'rewrite', content: '新内容', reason: '' }]);
+    expect(res.ok).toBe(true);
+    expect(entries[0]).toMatchObject({ comment: '【柏宝书】旧标题', content: '新内容' });
+
+    const undo = await restoreWorldbookBackup(res.backupId!, [{ world: '书A', entry: '旧标题' }]);
+    expect(undo.ok).toBe(true);
+    expect(entries[0]).toMatchObject({ comment: '旧标题', content: '旧内容', disable: false, uid: 7 });
+  });
+
   it('按备份撤回写回', async () => {
     setupTt();
     const entries = [

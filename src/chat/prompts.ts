@@ -14,7 +14,7 @@ import { getContext } from '@/st/context';
 import { MEMORY_KNOWLEDGE } from './knowledge';
 import { editableSettingsSnapshot } from './settingsPatch';
 import type { ChatMode, InitResult } from './types';
-import { collectMacros, expandMacrosForPrompt, formatWorldbooksForPrompt, isDynamicMacro, readFullWorldbooks } from './worldbook';
+import { collectMacros, expandMacrosForPrompt, formatWorldbooksForPrompt, isDynamicMacro, readFullWorldbooks, worldbookEntryKey } from './worldbook';
 
 /* ============ 内置提示词(可被设置里的覆盖文本替换) ============ */
 
@@ -233,7 +233,7 @@ function recentStoryText(chat: STMessage[], count = 6, perMsgMax = 1500): string
     .join('\n\n');
 }
 
-export async function buildFreeChatSystem(): Promise<string> {
+export async function buildFreeChatSystem(worldbookFilter?: string[]): Promise<string> {
   const ctx = getContext();
   const chat = ctx?.chat ?? [];
   const { user, char } = { user: ctx?.name1 || '主角', char: ctx?.name2 || '角色' };
@@ -247,7 +247,14 @@ export async function buildFreeChatSystem(): Promise<string> {
   try {
     const indices: number[] = [];
     for (let i = Math.max(0, chat.length - 8); i < chat.length; i++) indices.push(i);
-    const wi = await fetchWorldInfo(chat, indices, user, char);
+    const allow = worldbookFilter ? new Set(worldbookFilter) : null;
+    const wi = await fetchWorldInfo(
+      chat,
+      indices,
+      user,
+      char,
+      allow ? e => allow.has(worldbookEntryKey(String(e.world ?? ''), String(e.comment ?? (e as { name?: unknown }).name ?? ''))) : undefined,
+    );
     if (wi.trim()) blocks.push(`【世界书】\n${clip(wi, 12000)}`);
   } catch {
     /* 世界书读取失败不影响对话 */
@@ -272,13 +279,16 @@ export type CorrectionContext =
   | { ok: true; system: string; floor: number }
   | { ok: false; error: string };
 
-async function currentMvuRulesText(): Promise<string> {
+async function currentMvuRulesText(worldbookFilter?: string[]): Promise<string> {
   const manual = currentCharMvuRule().trim();
-  const raw = manual || (await collectMvuRulesText().catch(() => ''));
-  return expandMvuMacros(raw).trim();
+  const allow = worldbookFilter ? new Set(worldbookFilter) : null;
+  const auto = await collectMvuRulesText(
+    allow ? (world, name) => allow.has(worldbookEntryKey(world, name)) : undefined,
+  ).catch(() => '');
+  return expandMvuMacros(manual || auto).trim();
 }
 
-export async function buildCorrectionSystem(): Promise<CorrectionContext> {
+export async function buildCorrectionSystem(worldbookFilter?: string[]): Promise<CorrectionContext> {
   const chat = getContext()?.chat ?? [];
   const floor = prevAiFloor(chat, false);
   if (floor < 0) return { ok: false, error: '当前聊天还没有 AI 回复' };
@@ -288,7 +298,7 @@ export async function buildCorrectionSystem(): Promise<CorrectionContext> {
   const stateBefore = readMvuStatDataBeforeFloor(floor);
   const leaf = (msg.extra as { bbs_leaf?: { delta?: { mvuUpdate?: string } } } | undefined)?.bbs_leaf;
   const currentCmd = typeof leaf?.delta?.mvuUpdate === 'string' ? leaf.delta.mvuUpdate.trim() : '';
-  const rules = await currentMvuRulesText();
+  const rules = await currentMvuRulesText(worldbookFilter);
 
   const blocks: string[] = [systemPromptFor('correct'), currentSettingsText(false)];
   blocks.push(`【本楼正文】\n${clip(body, 12000) || '(空)'}`);
@@ -316,9 +326,15 @@ function existingConfigText(): string {
 
 export type InitContext = { ok: true; system: string } | { ok: false; error: string };
 
-export async function buildInitSystem(): Promise<InitContext> {
+export async function buildInitSystem(worldbookFilter?: string[]): Promise<InitContext> {
   const dump = await readFullWorldbooks();
   if (dump.error) return { ok: false, error: dump.error };
+  if (worldbookFilter) {
+    const allow = new Set(worldbookFilter);
+    const entries = dump.entries.filter(e => allow.has(worldbookEntryKey(e.world, e.name)));
+    if (!entries.length) return { ok: false, error: '当前会话没有勾选世界书条目,请先在「世界书条目」里勾选要处理的条目' };
+    dump.entries = entries;
+  }
   const macros = collectMacros(dump.entries);
   const blocks: string[] = [systemPromptFor('init')];
   blocks.push(`【完整世界书】\n${formatWorldbooksForPrompt(dump)}`);

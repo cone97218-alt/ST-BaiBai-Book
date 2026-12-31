@@ -22,6 +22,11 @@ export interface WorldbookEntry {
   content: string;
 }
 
+/** 会话勾选用的条目键:世界书::条目名 */
+export function worldbookEntryKey(world: string, name: string): string {
+  return `${world}::${name}`;
+}
+
 export interface WorldbookDump {
   worlds: string[];
   entries: WorldbookEntry[];
@@ -303,6 +308,37 @@ export async function applyWorldbookEdits(edits: WorldbookEdit[]): Promise<Apply
   return { ok: errors.length === 0 && applied > 0, applied, errors, backupId, appliedKeys };
 }
 
+function stripBaibaiPrefix(title: string): string {
+  return String(title ?? '').replace(/^【柏宝书】\s*/, '').trim();
+}
+
+/**
+ * 用备份里的原条目还原当前条目:整条替换,并显式把标题字段(name / comment)也还原成原值,
+ * 避免不同条目格式(TavernHelper 用 name,ST 原始数据用 comment)下只回退内容不回退标题。
+ */
+function restoreEntryFromBackup(orig: unknown, current: unknown): unknown {
+  const copy = JSON.parse(JSON.stringify(orig)) as Record<string, unknown>;
+  const cur = (current && typeof current === 'object' ? current : {}) as Record<string, unknown>;
+  const origObj = (orig && typeof orig === 'object' ? orig : {}) as Record<string, unknown>;
+  const origTitle =
+    (typeof origObj.comment === 'string' && origObj.comment.trim()) ||
+    (typeof origObj.name === 'string' && origObj.name.trim()) ||
+    '';
+  const curName = typeof cur.name === 'string' ? cur.name : '';
+  const curComment = typeof cur.comment === 'string' ? cur.comment : '';
+  const hasName = Object.prototype.hasOwnProperty.call(copy, 'name') || Object.prototype.hasOwnProperty.call(cur, 'name');
+  const hasComment = Object.prototype.hasOwnProperty.call(copy, 'comment') || Object.prototype.hasOwnProperty.call(cur, 'comment');
+  if (origTitle) {
+    if (hasName) copy.name = origTitle;
+    if (hasComment) copy.comment = origTitle;
+  } else {
+    // 备份里没有可识别标题时,至少去掉写回加的【柏宝书】前缀
+    if (hasName && curName) copy.name = stripBaibaiPrefix(curName);
+    if (hasComment && curComment) copy.comment = stripBaibaiPrefix(curComment);
+  }
+  return copy;
+}
+
 /** 撤回世界书写回:按备份恢复指定条目(不传 entries 则恢复备份里的全部条目) */
 export async function restoreWorldbookBackup(
   backupId: string,
@@ -332,12 +368,16 @@ export async function restoreWorldbookBackup(
           const ru = raw as Record<string, unknown>;
           const hit = targets.find(orig => {
             const ro = orig as Record<string, unknown>;
-            if (ru.uid !== undefined && ro.uid !== undefined) return String(ru.uid) === String(ro.uid);
-            return entryNames(orig).some(n => names.includes(n));
+            // 1) uid 最可靠
+            if (ru.uid !== undefined && ro.uid !== undefined && String(ru.uid) === String(ro.uid)) return true;
+            // 2) 没有 uid 时按标题匹配:写回时标题被加了【柏宝书】前缀,比较前先剥掉
+            const origNames = entryNames(orig);
+            const curBase = names.map(stripBaibaiPrefix);
+            return origNames.some(n => names.includes(n) || curBase.includes(n) || names.includes(`【柏宝书】${n}`));
           });
           if (!hit) return raw;
           matched.add(hit);
-          return JSON.parse(JSON.stringify(hit));
+          return restoreEntryFromBackup(hit, raw);
         });
         // 被删除的条目:补回原世界书
         for (const orig of targets) {

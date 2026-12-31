@@ -32,9 +32,11 @@ import {
   estimateRequestTokens,
   initChatStore,
   newSession,
+  activeSession,
   regenerate,
   sendMessage,
   sessionsForMode,
+  setSessionWorldbookFilter,
   stopChat,
   switchSession,
   undoCorrection,
@@ -45,7 +47,7 @@ import {
 } from '@/chat/store';
 import { formatSettingValue, settingByKey } from '@/chat/settingsPatch';
 import type { ChatItem, ChatMode, InitVars, WorldbookEdit } from '@/chat/types';
-import { readFullWorldbooks } from '@/chat/worldbook';
+import { readFullWorldbooks, worldbookEntryKey as wbKeyOf } from '@/chat/worldbook';
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 
 const MODES: { id: ChatMode; label: string; emptyTitle: string; emptyDesc: string; placeholder: string }[] = [
@@ -213,6 +215,111 @@ const worldbookConfirmItem = ref<ChatItem | null>(null);
 const worldbookConfirmEdits = computed(() => (worldbookConfirmItem.value ? selectedWbEdits(worldbookConfirmItem.value) : []));
 const wbOriginals = ref<Record<string, { content: string; enabled: boolean }>>({});
 const wbSelected = reactive<Record<string, boolean>>({});
+
+/* ============ 世界书条目勾选(按对话会话绑定) ============ */
+function estTokens(text: string): number {
+  return Math.ceil(new TextEncoder().encode(text).length / 3.35);
+}
+const wbPickerOpen = ref(false);
+const wbLoading = ref(false);
+const wbSearch = ref('');
+const wbEntries = ref<{ world: string; name: string; enabled: boolean; content: string }[]>([]);
+const wbDraft = reactive<Record<string, boolean>>({});
+const wbFilter = computed(() => activeSession(chatState.mode)?.worldbookFilter);
+const wbFilterLabel = computed(() => {
+  const f = wbFilter.value;
+  if (!f) return '全部';
+  return `已选 ${f.length} 条`;
+});
+const wbDraftStats = computed(() => {
+  let all = 0;
+  let sel = 0;
+  let selCount = 0;
+  for (const e of wbEntries.value) {
+    const t = estTokens(e.content);
+    all += t;
+    if (wbDraft[wbKeyOf(e.world, e.name)] !== false) {
+      sel += t;
+      selCount += 1;
+    }
+  }
+  return { all, sel, selCount, total: wbEntries.value.length };
+});
+const wbGrouped = computed(() => {
+  const q = wbSearch.value.trim().toLowerCase();
+  const groups: { world: string; entries: typeof wbEntries.value }[] = [];
+  for (const e of wbEntries.value) {
+    if (q && !`${e.world} ${e.name} ${e.content}`.toLowerCase().includes(q)) continue;
+    let g = groups.find(x => x.world === e.world);
+    if (!g) {
+      g = { world: e.world, entries: [] };
+      groups.push(g);
+    }
+    g.entries.push(e);
+  }
+  return groups;
+});
+function wbDraftIsOn(e: { world: string; name: string }): boolean {
+  return wbDraft[wbKeyOf(e.world, e.name)] !== false;
+}
+function toggleWbDraft(e: { world: string; name: string }, checked: boolean): void {
+  wbDraft[wbKeyOf(e.world, e.name)] = checked;
+}
+function setAllWbDraft(checked: boolean): void {
+  for (const e of wbEntries.value) wbDraft[wbKeyOf(e.world, e.name)] = checked;
+}
+async function openWbPicker(): Promise<void> {
+  wbPickerOpen.value = true;
+  wbSearch.value = '';
+  wbLoading.value = true;
+  try {
+    const dump = await readFullWorldbooks();
+    wbEntries.value = dump.entries;
+    for (const k of Object.keys(wbDraft)) delete wbDraft[k];
+    const filter = activeSession(chatState.mode)?.worldbookFilter;
+    const allow = filter ? new Set(filter) : null;
+    for (const e of dump.entries) {
+      wbDraft[wbKeyOf(e.world, e.name)] = !allow || allow.has(wbKeyOf(e.world, e.name));
+    }
+  } catch {
+    wbEntries.value = [];
+  }
+  wbLoading.value = false;
+}
+function closeWbPicker(): void {
+  wbPickerOpen.value = false;
+}
+async function saveWbPicker(): Promise<void> {
+  const selected = wbEntries.value
+    .filter(e => wbDraft[wbKeyOf(e.world, e.name)] !== false)
+    .map(e => wbKeyOf(e.world, e.name));
+  const isAll = wbEntries.value.length > 0 && selected.length === wbEntries.value.length;
+  await setSessionWorldbookFilter(chatState.mode, isAll ? null : selected);
+  wbPickerOpen.value = false;
+  scheduleTokenEstimate();
+}
+function initWbTokenText(item: ChatItem): string {
+  const edits = item.init?.worldbookEdits ?? [];
+  if (!edits.length) return '';
+  const originals = wbOriginals.value;
+  const keys = Object.keys(originals);
+  if (!keys.length) return '';
+  const map = new Map(edits.map(e => [wbEntryKey(e), e]));
+  let before = 0;
+  let after = 0;
+  for (const k of keys) {
+    const o = originals[k];
+    const e = map.get(k);
+    const b = o.enabled ? estTokens(o.content) : 0;
+    before += b;
+    if (!e) {
+      after += b;
+      continue;
+    }
+    if (e.action === 'rewrite') after += o.enabled ? estTokens(e.content) : 0;
+  }
+  return `世界书生效占用：约 ${before} tokens → 约 ${after} tokens`;
+}
 async function loadWbOriginals(): Promise<void> {
   try {
     const dump = await readFullWorldbooks();
@@ -472,6 +579,7 @@ watch(
     () => items.value.map(i => `${i.content.length}:${i.proposal?.command.length ?? 0}:${i.init?.rule.length ?? 0}`).join(','),
     () => apiSettings.chatSpoilerGuard,
     () => apiSettings.chatAllowSettingsEdit,
+    () => (wbFilter.value ?? ['__all__']).join(','),
   ],
   () => scheduleTokenEstimate(),
 );
@@ -702,6 +810,7 @@ watch(
 
               <div v-if="item.init.worldbookEdits?.length" class="bbs-chat-init-block">
                 <div class="bbs-chat-init-title">世界书改写</div>
+                <p v-if="initWbTokenText(item)" class="bbs-chat-wb-tokens">{{ initWbTokenText(item) }}</p>
                 <p class="bbs-chat-init-note">勾选要写回的条目,可分批写回;写回后条目标题会自动加上【柏宝书】前缀,原条目会先备份,可撤回。</p>
                 <div class="bbs-chat-diff-legend">
                   <span class="bbs-diff-del">红色:原内容中删掉的部分</span>
@@ -935,6 +1044,15 @@ watch(
 
     <footer class="bbs-chat-foot">
       <div class="bbs-chat-foot-meta">
+        <button
+          type="button"
+          class="bbs-chat-wb-filter"
+          title="选择本会话要带入的世界书条目（只影响这条对话）"
+          @click="openWbPicker"
+        >
+          <Icon name="checklist" />
+          <span>世界书：{{ wbFilterLabel }}</span>
+        </button>
         <span class="bbs-chat-foot-tokens" :title="tokenTitle">{{ tokenLabel }}</span>
       </div>
       <div class="bbs-chat-foot-row">
@@ -1003,6 +1121,50 @@ watch(
 
         <footer class="bbs-modal-foot">
           <button class="bbs-btn bbs-btn-primary" type="button" @click="settingsOpen = false">完成</button>
+        </footer>
+      </div>
+    </ModalMask>
+
+    <ModalMask :open="wbPickerOpen" @close="closeWbPicker">
+      <div class="bbs-modal bbs-chat-wb-modal" role="dialog" aria-modal="true" aria-label="世界书条目">
+        <header class="bbs-modal-head">
+          <span class="bbs-modal-title">世界书条目</span>
+          <button class="bbs-item-act" type="button" title="关闭" @click="closeWbPicker"><Icon name="close" /></button>
+        </header>
+        <p class="bbs-modal-hint">只对本条对话生效；换会话或换聊天互不影响。</p>
+        <div class="bbs-chat-wb-tools">
+          <div class="bbs-chat-wb-search">
+            <Icon name="search" />
+            <input v-model="wbSearch" class="bbs-input" type="search" placeholder="搜索世界书 / 条目 / 内容" />
+          </div>
+          <button type="button" class="bbs-btn bbs-btn-sm" @click="setAllWbDraft(true)">全选</button>
+          <button type="button" class="bbs-btn bbs-btn-sm" @click="setAllWbDraft(false)">清空</button>
+        </div>
+        <p class="bbs-chat-wb-stats">
+          已选 {{ wbDraftStats.selCount }} / {{ wbDraftStats.total }} 条 · 约 {{ wbDraftStats.sel }} tokens（全部约 {{ wbDraftStats.all }} tokens）
+        </p>
+        <div class="bbs-chat-wb-list">
+          <div v-if="wbLoading" class="bbs-chat-wb-empty">读取中…</div>
+          <div v-else-if="!wbEntries.length" class="bbs-chat-wb-empty">当前角色没有绑定可读的世界书条目。</div>
+          <template v-else>
+            <div v-for="g in wbGrouped" :key="g.world" class="bbs-chat-wb-group">
+              <div class="bbs-chat-wb-world">{{ g.world }}</div>
+              <label v-for="e in g.entries" :key="e.world + '::' + e.name" class="bbs-chat-wb-row">
+                <input
+                  type="checkbox"
+                  :checked="wbDraftIsOn(e)"
+                  @change="toggleWbDraft(e, ($event.target as HTMLInputElement).checked)"
+                />
+                <span class="bbs-chat-wb-name">{{ e.name }}</span>
+                <span v-if="!e.enabled" class="bbs-chat-tag">禁用</span>
+                <span class="bbs-chat-wb-tok">≈{{ estTokens(e.content) }}</span>
+              </label>
+            </div>
+          </template>
+        </div>
+        <footer class="bbs-modal-foot">
+          <button class="bbs-btn" type="button" @click="closeWbPicker">取消</button>
+          <button class="bbs-btn bbs-btn-primary" type="button" @click="saveWbPicker">保存</button>
         </footer>
       </div>
     </ModalMask>
@@ -1508,15 +1670,38 @@ watch(
   background: var(--bbs-surface);
 }
 .bbs-chat-foot-meta {
-  display: none;
-  justify-content: flex-end;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   min-width: 0;
 }
 .bbs-chat-foot-tokens {
+  display: none;
   font-size: 10.5px;
   line-height: 1.2;
   color: var(--bbs-ink-muted);
   white-space: nowrap;
+}
+.bbs-chat-wb-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--bbs-ink-muted);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bbs-chat-wb-filter:hover {
+  color: var(--bbs-accent);
+}
+.bbs-chat-wb-filter .bbs-icon {
+  font-size: 12px;
 }
 .bbs-chat-foot-row {
   display: flex;
@@ -1899,6 +2084,86 @@ watch(
 .bbs-chat-confirm-modal {
   max-width: 420px;
 }
+.bbs-chat-wb-modal {
+  max-width: 520px;
+  gap: 8px;
+}
+.bbs-chat-wb-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.bbs-chat-wb-search {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 8px;
+  border: 1px solid var(--bbs-line-strong);
+  border-radius: var(--bbs-radius-sm);
+  background: var(--bbs-surface);
+  color: var(--bbs-ink-muted);
+}
+.bbs-chat-wb-search .bbs-input {
+  border: 0;
+  padding-left: 0;
+  background: transparent;
+}
+.bbs-chat-wb-stats {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--bbs-ink-soft);
+}
+.bbs-chat-wb-list {
+  max-height: 46vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--bbs-line);
+  border-radius: var(--bbs-radius-sm);
+  background: var(--bbs-surface-2);
+}
+.bbs-chat-wb-empty {
+  padding: 16px 8px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--bbs-ink-soft);
+}
+.bbs-chat-wb-world {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--bbs-ink-soft);
+  margin: 2px 0 4px;
+}
+.bbs-chat-wb-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 2px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.bbs-chat-wb-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--bbs-ink);
+}
+.bbs-chat-wb-tok {
+  flex: none;
+  font-size: 11px;
+  color: var(--bbs-ink-muted);
+}
+.bbs-chat-wb-tokens {
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: var(--bbs-accent);
+}
 .bbs-chat-wb-confirm-list {
   margin: 0;
   padding: 0;
@@ -1944,8 +2209,8 @@ watch(
   .bbs-chat-head .bbs-chat-tokens {
     display: none;
   }
-  .bbs-chat-foot-meta {
-    display: flex;
+  .bbs-chat-foot-tokens {
+    display: inline;
   }
   .bbs-chat-head-right {
     gap: 2px;

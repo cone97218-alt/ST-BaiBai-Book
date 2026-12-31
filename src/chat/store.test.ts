@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as context from '@/st/context';
 import type { STContext } from '@/st/context';
-import { chatState, deleteSession, loadChatState, newSession, saveChatState, switchSession } from './store';
+import { chatState, deleteSession, historyContentFor, loadChatState, newSession, saveChatState, setSessionWorldbookFilter, switchSession } from './store';
+import type { ChatItem } from './types';
 
 const memByChat: Record<string, Record<string, unknown>> = {};
 
@@ -180,5 +181,80 @@ describe('多会话操作', () => {
     await deleteSession('free', 's1');
     expect(chatState.sessions.filter(s => s.mode === 'free')).toHaveLength(1);
     expect(chatState.active.free).toBe(newId);
+  });
+});
+
+describe('historyContentFor(多轮对话历史)', () => {
+  it('初始化结果按完整 JSON 进入历史,而不是只发气泡里的简短说明', () => {
+    const item = {
+      id: 'a1',
+      role: 'assistant',
+      content: '已分析完成。',
+      at: 1,
+      init: {
+        rule: '变量规则文本',
+        vars: { json: { a: 1 }, meaning: '含义', rule: '规则' },
+        fields: [{ path: 'a', meaning: '字段a', storyRelated: true, note: '' }],
+        overlaps: ['重复1'],
+        worldbookEdits: [{ world: '书A', entry: '条目1', action: 'disable', content: '', reason: '已搬走' }],
+        note: '处理说明',
+      },
+    } as unknown as ChatItem;
+    const text = historyContentFor(item);
+    const obj = JSON.parse(text) as Record<string, unknown>;
+    expect(obj['变量规则']).toBe('变量规则文本');
+    expect(obj['自定义变量']).toEqual({ 结构: { a: 1 }, 含义: '含义', 规则: '规则' });
+    expect(obj['字段']).toEqual([{ 路径: 'a', 含义: '字段a', 剧情相关: true, 备注: '' }]);
+    expect(obj['世界书改写']).toEqual([
+      { 世界书: '书A', 条目: '条目1', 操作: '禁用', 新内容: '', 说明: '已搬走' },
+    ]);
+    expect(obj['说明']).toBe('处理说明');
+  });
+
+  it('纠正结果带说明与命令;普通消息原样返回', () => {
+    const proposal = {
+      id: 'a2',
+      role: 'assistant',
+      content: "_.set('a', 1);",
+      at: 1,
+      proposal: { command: "_.set('a', 1);", explanation: '改好了', floor: 1, oldCommand: '' },
+    } as unknown as ChatItem;
+    expect(JSON.parse(historyContentFor(proposal))).toEqual({ 说明: '改好了', 变量命令: "_.set('a', 1);" });
+    const plain = { id: 'u1', role: 'user', content: ' 你好 ', at: 1 } as unknown as ChatItem;
+    expect(historyContentFor(plain)).toBe('你好');
+  });
+});
+
+describe('会话级世界书条目勾选', () => {
+  it('勾选存在会话上并持久化;新建会话互不影响', async () => {
+    setupTt();
+    memByChat['chat-1'] = {
+      threads: {
+        version: 2,
+        sessions: [
+          { id: 's1', mode: 'init', title: '会话一', items: [{ id: 'u1', role: 'user', content: '处理世界书', at: 1 }], createdAt: 1, updatedAt: 1 },
+        ],
+        active: { free: '', correct: '', init: 's1' },
+      },
+    };
+    await loadChatState(true);
+    chatState.mode = 'init';
+
+    await setSessionWorldbookFilter('init', ['书A::条目1', '书B::条目2']);
+    expect(chatState.sessions[0].worldbookFilter).toEqual(['书A::条目1', '书B::条目2']);
+
+    // 重新加载后仍在
+    await loadChatState(true);
+    expect(chatState.sessions[0].worldbookFilter).toEqual(['书A::条目1', '书B::条目2']);
+
+    // 新建会话:默认不筛选
+    await newSession('init');
+    const newS = chatState.sessions.find(s => s.id === chatState.active.init);
+    expect(newS?.worldbookFilter).toBeUndefined();
+
+    // 设回 null = 全部
+    await switchSession('init', 's1');
+    await setSessionWorldbookFilter('init', null);
+    expect(chatState.sessions.find(s => s.id === 's1')?.worldbookFilter).toBeUndefined();
   });
 });
