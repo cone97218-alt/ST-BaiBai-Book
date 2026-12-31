@@ -851,3 +851,15 @@
 - 设置页「世界书修改记录」区新增按钮「还原旧标题前缀」(带确认弹窗),用于清理旧版本写回留下的前缀。
 - 撤回/过滤仍保留对旧前缀的兼容匹配(按 uid 优先、无 uid 剥前缀),方便旧数据撤回。
 - 测试:worldbook.test.ts 更新断言并新增还原旧前缀用例;全量 21 文件 313 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;版本 1.5.17。
+
+---
+
+## 67. 排查删除/重导入世界书后仍回到改过内容 + 写回后强制立即落盘（2026-12-31）
+
+- 排查:
+  - 检查了 lorebook 插件(cone97218-alt/lorebook):它只把世界书快照存为「条目启用状态」(uid->disable),不存正文;正文读写走 ST 后端 /api/worldinfo/get|edit,读优先命中 ST 的 worldInfoCache;它监听 WORLDINFO_UPDATED 重新拉取,但面板处于编辑页/有未保存修改时会忽略外部更新。
+  - 检查 ST 源码 world-info.js:saveWorldInfo(name,data,immediately=false) 先更新 worldInfoCache 再走防抖 _save;酒馆助手 updateWorldbookWith/replaceWorldbook 调用时没传 immediately=true,所以我们写回返回时磁盘其实还没保存,存在防抖窗口。
+  - 结论:若写回后很快删除世界书/重新导入卡,挂起的防抖保存会把改过的世界书又写回磁盘(看起来像删除/重导入失败、内容仍是改过的)。
+- 修复(chat/worldbook.ts):writeWorldbook 在 TavernHelper 写完后调用 flushWorldbookSave(world):动态 import ST 的 /scripts/world-info.js,取 worldInfoCache.get(world),调用 saveWorldInfo(world, data, true) 立即保存并取消挂起防抖(同时发出 WORLDINFO_UPDATED,让 lorebook 插件刷新)。apply/restore/清理前缀所有写入路径都走这里。
+- 另:若角色卡本身内嵌世界书(character_book),重新导入卡会把卡里内嵌的那份世界书恢复出来;若该卡是在写回之后导出/保存的,就会看到改过的内容——这不是柏宝书写入,需用原始卡文件验证。
+- 全量 21 文件 313 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;版本 1.5.18。

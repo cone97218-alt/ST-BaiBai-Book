@@ -239,14 +239,37 @@ async function readBackup(id: string): Promise<{ worlds?: Record<string, unknown
   }
 }
 
+/**
+ * 强制把世界书立即落盘。
+ * 酒馆助手 updateWorldbookWith/replaceWorldbook 底层调用 ST 的 saveWorldInfo(name, data) 默认是防抖保存,
+ * 函数返回时文件其实还没写;如果用户马上删除世界书或重新导入卡,挂起的防抖保存会把刚改过的世界书又写回去。
+ * 这里调用 ST 世界书模块的 saveWorldInfo(name, data, true) 立即保存并取消挂起的防抖。
+ */
+async function flushWorldbookSave(world: string): Promise<void> {
+  try {
+    const wiPath = '/scripts/world-info.js';
+    const mod: Record<string, unknown> = await import(/* @vite-ignore */ wiPath);
+    const cache = mod.worldInfoCache as { get?: (name: string) => unknown } | undefined;
+    const data = cache?.get?.(world);
+    const save = mod.saveWorldInfo as ((name: string, data: unknown, immediately?: boolean) => Promise<void>) | undefined;
+    if (data && typeof save === 'function') {
+      await save(world, data, true);
+    }
+  } catch {
+    /* 拿不到 ST 模块时忽略(酒馆助手那层保存仍会执行,只是防抖) */
+  }
+}
+
 async function writeWorldbook(th: ThWorldbook, world: string, applyTo: (wb: unknown[]) => unknown[]): Promise<void> {
   if (typeof th.updateWorldbookWith === 'function') {
     await th.updateWorldbookWith(world, (wb: unknown[]) => applyTo(Array.isArray(wb) ? wb : []));
+    await flushWorldbookSave(world);
     return;
   }
   if (typeof th.replaceWorldbook === 'function') {
     const fresh = (await th.getWorldbook?.(world)) ?? [];
     await th.replaceWorldbook(world, applyTo(Array.isArray(fresh) ? fresh : []));
+    await flushWorldbookSave(world);
     return;
   }
   throw new Error('当前酒馆助手不支持写入世界书');
