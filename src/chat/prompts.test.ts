@@ -157,3 +157,14 @@ describe('对话补充提示词槽位', () => {
     }
   });
 });
+
+describe('初始化提示词:柏宝书 vs 世界书的归属', () => {
+  it('明确变量更新放柏宝书、剧情应用留世界书', () => {
+    const p = systemPromptFor('init');
+    expect(p).toContain('放柏宝书(变量更新)');
+    expect(p).toContain('留世界书(剧情应用)');
+    expect(p).toContain('怎么改变量,放柏宝书;变量变了之后剧情怎么演,留世界书');
+    expect(p).toContain('字段的解释与定义');
+    expect(p).toContain('不要把「剧情怎么演」搬进变量规则');
+  });
+});
