@@ -3,6 +3,7 @@
  * 风格约定:简洁、分段清晰、不堆括号、不中英混杂(字段原名除外)。
  */
 import { apiSettings, currentCharMvuRule, currentCharName, getChannelForTask, getPromptModulesHere, isCurrentChatExcluded, isCustomVarsEnabledHere, isImmediateSummaryHere, isMvuMacroExpandHere, isMvuTakeoverHere } from '@/api/settings';
+import { recentDiagText } from '@/core/diag';
 import { fetchCharCard, fetchUserPersona, fetchWorldInfo, prevAiFloor } from '@/memory/engine';
 import { buildHistoryInjectionText, buildStateInjectionText } from '@/memory/inject';
 import { extractJsonObject } from '@/memory/json';
@@ -288,6 +289,10 @@ export function currentSettingsText(includeTemplates = false): string {
     if (chT) lines.push(chT);
     const manual = currentCharMvuRule().trim();
     lines.push(`当前 MVU 变量规则: ${manual ? `已手动填写(${manual.length} 字;完整内容需用户在「上下文」里勾选附加)` : '(未手动填写,自动读取世界书 [mvu_update] 条目)'}`);
+  }
+  const recentDiag = recentDiagText(10);
+  if (recentDiag) {
+    lines.push('', '【最近诊断日志(旧→新;排查摘要/MVU 写回/世界书写回问题时以此为准)】', recentDiag);
   }
   return lines.join('\n');
 }

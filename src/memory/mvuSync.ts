@@ -11,9 +11,11 @@
  * 读写接口:优先 window.Mvu(getMvuData / replaceMvuData / parseMessage),缺失时降级到
  * window.TavernHelper(getVariables / replaceVariables,无 parseMessage 则无法解析命令)。
  */
-import { engineActiveHere, isMvuMacroExpandHere, isMvuTakeoverHere } from '@/api/settings';
+import { engineActiveHere, currentCharName, isMvuMacroExpandHere, isMvuTakeoverHere } from '@/api/settings';
+import { diagError, diagInfo, diagWarn, registerDiagEnvProvider } from '@/core/diag';
 import { getContext, setMessageText, type STMessage } from '@/st/context';
 import { toast } from '@/st/toast';
+import { PLUGIN_VERSION } from '@/version';
 
 interface MvuOption {
   type: 'message' | 'chat';
@@ -144,6 +146,7 @@ function warnNoMvuOnce(): void {
   if (warnedNoMvu) return;
   warnedNoMvu = true;
   console.warn('[柏宝书] 已开启 MVU 变量接管,但未检测到 window.Mvu,本次跳过。请确认 MVU 变量框架处于启用状态。');
+  diagWarn('mvu', '已开启 MVU 变量接管,但未检测到 window.Mvu,跳过写回(请确认 MVU 或卡脚本已启用)');
   try {
     toast('已开启 MVU 变量接管,但未检测到 MVU 变量框架;请确认 MVU 已启用', 'error');
   } catch {
@@ -193,14 +196,18 @@ async function writeMessageBody(floor: number, text: string): Promise<boolean> {
       setMessageText(msg, text);
       return true;
     } catch (e) {
+      diagWarn('mvu', `酒馆助手写回第 ${floor} 楼失败,改用直接写入聊天`, String(e));
       console.warn(`[柏宝书] 酒馆助手写回第 ${floor} 楼失败,改为直接写入聊天`, e);
     }
+  } else {
+    diagWarn('mvu', `酒馆助手不可用,第 ${floor} 楼正文改为直接写入聊天并保存`);
   }
   try {
     setMessageText(msg, text);
     await ctx.saveChat?.();
     return true;
   } catch (e) {
+    diagError('mvu', `写回第 ${floor} 楼正文失败`, String(e));
     console.warn(`[柏宝书] 写回第 ${floor} 楼正文失败`, e);
     return false;
   }
@@ -644,6 +651,7 @@ async function recomputeCardEngine(startFloor: number, skipLeafless = false): Pr
     if (await writeMessageBody(f, target)) changed.push(f);
   }
   if (!changed.length) {
+    diagInfo('mvu', `卡引擎:无改动(扫描第 ${start}~${chat.length - 1} 楼,带命令 ${updates.length} 条)`);
     recordWrite({ at: Date.now(), mode: 'card', status: 'noop', floors: [], updates });
     return [];
   }
@@ -651,9 +659,11 @@ async function recomputeCardEngine(startFloor: number, skipLeafless = false): Pr
   try {
     await ctx.eventSource?.emit?.('message_updated', changed[0]);
   } catch (e) {
+    diagWarn('mvu', `触发角色脚本重算失败(已写入正文但卡脚本可能没刷新)`, String(e));
     console.warn('[柏宝书] 触发角色脚本重算失败', e);
   }
   await refreshMessages(changed);
+  diagInfo('mvu', `卡引擎写回正文:第 ${changed.join('、')} 楼`, updates.map(u => `#${u.floor}: ${u.text}`).join('\n'));
   recordWrite({ at: Date.now(), mode: 'card', status: 'updated', floors: changed, updates });
   return changed;
 }
@@ -662,7 +672,10 @@ async function recomputeOnce(startFloor: number, skipLeafless = false): Promise<
   const ctx = getContext();
   const chat = ctx?.chat ?? [];
   if (!ctx || !chat.length) return [];
-  if (!engineActiveHere()) return [];
+  if (!engineActiveHere()) {
+    diagWarn('mvu', '重放跳过: 插件总开关关闭或当前角色被排除');
+    return [];
+  }
   // 角色卡自带变量引擎优先:写回 <UpdateVariable> 块 → 卡脚本自己结算并刷新状态栏
   if (cardEngineActive()) return recomputeCardEngine(startFloor, skipLeafless);
   const mvu = getMvu();
@@ -671,18 +684,23 @@ async function recomputeOnce(startFloor: number, skipLeafless = false): Promise<
     const reason = currentCardEngineAdapter()
       ? '检测到已适配的角色卡,但没识别到卡引擎标志/变量接口,未写回'
       : '未检测到标准 MVU(window.Mvu),当前角色卡也不在已适配的角色卡列表里';
+    diagWarn('mvu', `重放跳过: ${reason}`);
     recordWrite({ at: Date.now(), mode: 'mvu', status: 'noop', floors: [], updates: [], reason });
     return [];
   }
   if (typeof mvu.parseMessage !== 'function') {
     console.warn('[柏宝书] 当前 MVU 版本未提供 parseMessage,无法解析变量更新命令');
+    diagWarn('mvu', '重放跳过: 当前 MVU 版本未提供 parseMessage');
     recordWrite({ at: Date.now(), mode: 'mvu', status: 'noop', floors: [], updates: [], reason: '当前 MVU 版本未提供 parseMessage,无法解析变量更新命令' });
     return [];
   }
   const chatId = ctx.getCurrentChatId?.() ?? '';
   const start = Math.max(0, Math.min(startFloor, chat.length - 1));
   const baseData = resolveBaseData(start);
-  if (!baseData) return [];
+  if (!baseData) {
+    diagWarn('mvu', `重放跳过: 第 ${start} 楼之前读不到 MVU 基准变量(stat_data)`);
+    return [];
+  }
   let prev: Record<string, unknown> = cloneJson(baseData);
 
   const written: number[] = [];
@@ -716,6 +734,11 @@ async function recomputeOnce(startFloor: number, skipLeafless = false): Promise<
     prev = next;
   }
   if ((ctx.getCurrentChatId?.() ?? '') === chatId) await refreshMessages(written);
+  diagInfo(
+    'mvu',
+    `标准 MVU 写回:写入第 ${written.length ? written.join('、') : '(无变化)'} 楼`,
+    updates.length ? updates.map(u => `#${u.floor}: ${u.text}`).join('\n') : `扫描第 ${start}~${chat.length - 1} 楼,无命令`,
+  );
   recordWrite({ at: Date.now(), mode: 'mvu', status: written.length ? 'updated' : 'noop', floors: written, updates });
   return written;
 }
@@ -937,3 +960,24 @@ export async function restoreMvuCommandForFloor(floor: number, oldCommand: strin
   await recomputeMvuFrom(floor);
   return { ok: true };
 }
+
+/* ============ 诊断日志:环境信息提供者(复制诊断报告时附在头部) ============ */
+
+registerDiagEnvProvider(() => {
+  const ctx = getContext();
+  const bridge = describeMvuBridge();
+  const adapter = currentCardEngineAdapter();
+  const last = getLastMvuWrite();
+  const lines = [
+    `版本: ${PLUGIN_VERSION}`,
+    `角色: ${currentCharName() ?? '(无/群聊)'} | 聊天: ${ctx?.getCurrentChatId?.() ?? '(无)'} | 楼层数: ${ctx?.chat?.length ?? 0}`,
+    `引擎检测: 标准MVU(${bridge.self ? 'window' : bridge.parent ? 'parent' : bridge.top ? 'top' : '无'}) | 卡引擎适配: ${adapter ? adapter.label : '未命中'} | 卡脚本标志: ${cardEngineFlagActive() ? '是' : '否'} | 酒馆助手变量接口: ${bridge.tavernHelper ? '有' : '无'} | 酒馆助手消息接口: ${getTavernHelper()?.setChatMessages ? '有' : '无'}`,
+    `当前判定: ${cardEngineActive() ? '角色卡自带变量引擎' : getMvu() ? '标准 MVU' : '未检测到'} | 接管: ${isMvuTakeoverHere() ? '开' : '关'} | 引擎生效: ${engineActiveHere() ? '是' : '否'}`,
+  ];
+  if (last) {
+    lines.push(
+      `上次写回: ${new Date(last.at).toLocaleString()} | ${last.mode === 'card' ? '写回正文变量块' : '写入 MVU 变量'} | ${last.status === 'updated' ? '已更新' : '无变化'} | 楼层 ${last.floors.join('、') || '-'}${last.reason ? ` | 原因: ${last.reason}` : ''}`,
+    );
+  }
+  return lines;
+});

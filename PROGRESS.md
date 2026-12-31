@@ -1041,3 +1041,19 @@
   - `MvuWriteInfo` 新增 `reason?`：标准 MVU 缺失 / `parseMessage` 缺失等跳过原因会记进「上次写回」，变量页显示「未写回原因:…」；无记录时显示当前检测到的引擎（标准 MVU / 角色卡自带变量引擎（某一日）/ 未检测到）。
 - **测试**：`mvuSync.test.ts` 新增 2 例（某一日无标志但无 `window.Mvu` 仍走卡引擎写回；无酒馆助手时直接改聊天并保存、同步 swipe、仍 emit `message_updated`）。全量 21 文件 328 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.33；已 commit 并 push 到 `main`（0f718f8）。
 - **待用户实测**：在「某一日」卡复测立即摘要后正文是否出现 `<UpdateVariable>` 块、状态栏是否更新；若变量页「上次写回」出现「未写回原因」，把该提示与控制台 `[柏宝书]` 日志发回继续定位。
+
+---
+
+## 83. 诊断日志（2027-01-01）
+
+- 背景：卡引擎写回正文问题是概率性的（重录几次复现不了），需要能留下现场、方便用户直接复制给 AI 或作者定位是模型没输出、写回没生效、还是接口缺失。
+- **新增 `src/core/diag.ts`**：内存环形缓冲（最多 300 条）+ `localStorage` 持久化（key `bbs.diag.log.v1`，刷新/重开后仍在）；每条 `{ at, level: info|warn|error, scope, msg, detail? }`（detail 截断到 2000 字）；同步镜像到控制台 `[柏宝书][scope]`。导出 `diagInfo/diagWarn/diagError`、`getDiagEntries/clearDiagLog`、`recentDiagText(n, minLevel)`、`formatDiagLog()`、`registerDiagEnvProvider(fn)`。
+- **埋点**：
+  - `mvuSync.ts`：标准 MVU / 卡引擎写回结果（写了几楼、命令文本）；所有跳过原因（未接管、引擎未生效、未检测到 `window.Mvu`、`parseMessage` 缺失、读不到基准变量、卡引擎无改动）；酒馆助手不可用/写失败改直接写入、写正文失败、触发 `message_updated` 失败；`warnNoMvuOnce` 同步记一条 warn。
+  - `engine.ts`：单楼摘要完成（带「接管开关 / 内置提示词 / mvu_update 有或无及字数」）与摘要失败原因。
+  - `mvuSync.ts` 末尾注册环境提供者：版本、角色/聊天/楼层数、标准 MVU 检测明细、卡引擎适配命中、卡脚本标志、酒馆助手变量/消息接口有无、当前判定引擎、接管与引擎生效状态、上次写回摘要。
+- **界面**：
+  - 设置页新增折叠区「诊断日志」（世界书修改记录下方）：最近日志倒序列表（warn/error 着色）、刷新 / 复制诊断日志（`formatDiagLog()` 含环境头）/ 清空。
+  - 变量页 MVU 页签顶部新增「复制诊断」小按钮（一键复制同一份报告）。
+  - 内置对话 AI：`chat/prompts.ts` 的 `currentSettingsText()` 末尾附「最近诊断日志（最近 10 条）」，问内置 AI 时它能直接看到最近摘要/MVU 写回/跳过原因。
+- **测试**：新增 `src/core/diag.test.ts`（3 例：分级与最近文本、报告含环境头与截断、清空）；全量 22 文件 331 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.34；已 commit 并 push 到 `main`。

@@ -2,6 +2,7 @@ import type { ChatMsg } from '@/api/client';
 import { mainApiAvailable, requestCompletion, requestViaMainApi } from '@/api/client';
 import { apiSettings, currentCharMvuRule, engineActiveHere, getChannelForTask, getPromptModulesHere, isCustomVarsEnabledHere, isImmediateSummaryHere, isMvuTakeoverHere } from '@/api/settings';
 import type { TaskType } from '@/api/settings';
+import { diagError, diagInfo } from '@/core/diag';
 import type { STMessage, WorldInfoEntry } from '@/st/context';
 import { getContext, getCheckWorldInfo, getEjsTemplate, setMessageText } from '@/st/context';
 import { toast } from '@/st/toast';
@@ -1362,6 +1363,8 @@ async function summarizeFloorWork(
   }
   applyLeafForFloor(chat, aiFloor, finalDelta, stateBefore, options.replaceLeaf, { content, enforce: builtinPrompt });
   engineState.lastRunAt = Date.now();
+  const mvuUpdateText = typeof finalDelta.mvu_update === 'string' ? finalDelta.mvu_update.trim() : '';
+  diagInfo('summary', `第 ${aiFloor} 楼摘要完成`, `MVU 接管: ${isMvuTakeoverHere() ? '开' : '关'} | 内置提示词: ${builtinPrompt ? '是' : '否'} | mvu_update: ${mvuUpdateText ? `有(${mvuUpdateText.length} 字)` : '无'}`);
   // MVU 接管:叶子(含 delta.mvuUpdate)落定后,从本楼起重放并写回 MVU 变量(异步,不阻塞摘要)
   if (isMvuTakeoverHere() && builtinPrompt) void recomputeMvuFrom(aiFloor);
 
@@ -1400,6 +1403,7 @@ async function runSummaryInner(aiFloor: number, options: RunSummaryOptions = {})
     if (options.checkResummary !== false) await checkResummary();
   } catch (e) {
     engineState.lastError = e instanceof Error ? e.message : String(e);
+    diagError('summary', `第 ${aiFloor} 楼摘要失败: ${engineState.lastError}`);
   } finally {
     busy = false;
     engineState.running = false;

@@ -23,6 +23,7 @@ import {
   setMvuTakeoverHere,
 } from '@/api/settings';
 import { cardEngineLabel, collectMvuUpdateEntries, describeMvuBridge, detectMvuStorage, expandMvuMacros, getLastMvuWrite, isCardEngineAvailable, isMvuBridgeAvailable, readCurrentMvuEditable, readLatestMvuStatData, subscribeMvuWrite, writeCurrentMvuEditable, type MvuWriteInfo } from '@/memory/mvuSync';
+import { formatDiagLog } from '@/core/diag';
 import { buildMvuRulesSection, buildMvuStateBlock, MVU_FIELD_TMPL } from '@/memory/promptModules';
 import { mergeTemplates, setVarsRoot } from '@/memory/apply';
 import { refreshInjection } from '@/memory/inject';
@@ -75,6 +76,14 @@ function engineHint(): string {
   if (isCardEngineAvailable()) return `当前引擎:角色卡自带变量引擎${cardEngineLabel() ? '（' + cardEngineLabel() + '）' : ''}`;
   if (isMvuBridgeAvailable()) return '当前引擎:标准 MVU（window.Mvu）';
   return '当前引擎:未检测到（标准 MVU 或已适配的角色卡引擎）';
+}
+async function copyMvuDiag(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(formatDiagLog());
+    toast('已复制诊断日志,可直接粘贴给 AI 或作者', 'success');
+  } catch {
+    toast('复制失败,请到设置页「诊断日志」手动复制', 'error');
+  }
 }
 
 /* 小铅笔:手动编辑当前 MVU 值(标准 MVU 改 stat_data;卡引擎改本楼变量命令) */
@@ -489,6 +498,7 @@ function applyImport() {
     <div v-else class="bbs-mvu-panel">
       <div class="bbs-mvu-top">
         <p class="bbs-modal-hint">按角色卡保存,换卡互不影响。由柏宝书的副 API 顺便更新 MVU 变量,状态栏照常读取。</p>
+        <button class="bbs-mini-btn" type="button" title="复制诊断日志(含引擎检测、上次写回、最近日志)" @click="copyMvuDiag">复制诊断</button>
         <button class="bbs-mvu-edit" type="button" title="编辑当前 MVU 变量" aria-label="编辑当前 MVU 变量" @click="openMvuEdit">
           <Icon name="edit" />
         </button>

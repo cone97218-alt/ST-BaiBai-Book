@@ -6,6 +6,7 @@ import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import { fetchModels, testChannel } from '@/api/client';
 import { apiSettings, clearWorldbookLog, currentCharKey, currentCharMvuRule, getEffectiveChannels, getModuleRuleHere, getPromptModulesHere, isCustomVarsEnabledHere, isImmediateSummaryHere, isMvuTakeoverHere, MAIN_API_ASSIGNMENT, newChannel, refreshStApiState, resolveVectorModel, sanitizeTagName, setCurrentCharMvuRule, setCustomVarsEnabledHere, setModuleRuleHere, setPromptModuleHere, stApiState, type ApiChannel, type PromptModuleSettings, type Verbosity, type WorldbookLogEntry } from '@/api/settings';
+import { clearDiagLog, formatDiagLog, getDiagEntries, type DiagEntry } from '@/core/diag';
 import { cardEngineLabel, collectMvuUpdateEntries, describeMvuBridge, detectMvuStorage, isCardEngineAvailable, isMvuBridgeAvailable } from '@/memory/mvuSync';
 import { memory } from '@/memory/store';
 import { getContext } from '@/st/context';
@@ -279,6 +280,32 @@ function closeModelMenuSoon() {
     modelQuery.value = '';
   }, 150);
 }
+
+/* —— 诊断日志 —— */
+const diagEntries = ref<DiagEntry[]>([]);
+const diagCopyTip = ref('');
+function refreshDiag(): void {
+  diagEntries.value = getDiagEntries();
+}
+function fmtDiagTime(at: number): string {
+  const d = new Date(at);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+async function copyDiagReport(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(formatDiagLog());
+    diagCopyTip.value = '已复制,可直接粘贴给 AI 或作者';
+    setTimeout(() => { diagCopyTip.value = ''; }, 2500);
+  } catch {
+    diagCopyTip.value = '复制失败,请手动选中下方日志复制';
+  }
+}
+function clearDiagAndRefresh(): void {
+  clearDiagLog();
+  refreshDiag();
+}
+onMounted(refreshDiag);
 
 /* —— 世界书修改记录 —— */
 const wbLogUndoing = ref('');
@@ -1622,6 +1649,26 @@ function exportPublicApiDocument() {
           </li>
         </ul>
         <p v-else class="bbs-field-hint">还没有写回记录。</p>
+      </Collapsible>
+
+      <!-- 诊断日志 -->
+      <Collapsible title="诊断日志" :open="false">
+        <p class="bbs-field-hint">
+          记录最近 300 条关键事件(摘要成败、MVU 写回与跳过原因、卡引擎检测、世界书写回等),刷新/重开仍在。
+          出问题时点「复制诊断日志」,把复制到的内容直接发给 AI 或作者,就能快速定位是模型没输出、写回没生效还是接口缺失。
+        </p>
+        <div class="bbs-wblog-bar">
+          <span class="bbs-field-label">{{ diagEntries.length ? `共 ${diagEntries.length} 条` : '暂无日志' }}<span v-if="diagCopyTip" class="bbs-field-hint"> · {{ diagCopyTip }}</span></span>
+          <span class="bbs-wblog-btns">
+            <button class="bbs-btn bbs-btn-sm" type="button" @click="refreshDiag">刷新</button>
+            <button class="bbs-btn bbs-btn-primary bbs-btn-sm" type="button" @click="copyDiagReport">复制诊断日志</button>
+            <button v-if="diagEntries.length" class="bbs-btn bbs-btn-sm" type="button" @click="clearDiagAndRefresh">清空</button>
+          </span>
+        </div>
+        <pre v-if="diagEntries.length" class="bbs-json-view bbs-diag-log-body"><template v-for="e in diagEntries.slice().reverse()" :key="e.at + e.scope + e.msg"><span :class="'bbs-diag-lv-' + e.level">{{ fmtDiagTime(e.at) }} [{{ e.level === 'error' ? 'ERR' : e.level === 'warn' ? 'WRN' : 'INF' }}] [{{ e.scope }}] {{ e.msg }}</span><template v-if="e.detail">
+    {{ e.detail }}</template>
+</template></pre>
+        <p v-else class="bbs-field-hint">还没有日志。触发一次摘要或 MVU 写回后会出现在这里。</p>
       </Collapsible>
 
       <Collapsible title="自定义清洗标签" :open="false">
@@ -3996,6 +4043,24 @@ function exportPublicApiDocument() {
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 6px;
+}
+
+/* —— 诊断日志 —— */
+.bbs-diag-log-body {
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 11.5px;
+  line-height: 1.55;
+  margin-top: 6px;
+}
+.bbs-diag-lv-warn {
+  color: #b7791f;
+}
+.bbs-diag-lv-error {
+  color: #c53030;
+  font-weight: 600;
 }
 .bbs-wblog-btns {
   display: inline-flex;
