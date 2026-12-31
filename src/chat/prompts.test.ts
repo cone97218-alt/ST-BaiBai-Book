@@ -194,3 +194,17 @@ describe('基础知识按变量引擎注入', () => {
     expect(card).not.toContain('不修改正文');
   });
 });
+
+describe('世界书范围建议只在初始化模式出现', () => {
+  it('自由/纠正不注入 WorldbookPick 提示,初始化注入', () => {
+    const prev = apiSettings.chatAutoPickWorldbook;
+    try {
+      apiSettings.chatAutoPickWorldbook = true;
+      expect(systemPromptFor('init')).toContain('WorldbookPick');
+      expect(systemPromptFor('free')).not.toContain('WorldbookPick');
+      expect(systemPromptFor('correct')).not.toContain('WorldbookPick');
+    } finally {
+      apiSettings.chatAutoPickWorldbook = prev;
+    }
+  });
+});

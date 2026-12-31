@@ -186,7 +186,7 @@ export function systemPromptFor(mode: ChatMode): string {
   const parts = [base, buildMemoryKnowledge(isCardEngineAvailable() ? 'card' : 'standard')];
   if (apiSettings.chatSpoilerGuard) parts.push(SPOILER_GUARD_PROMPT);
   if (apiSettings.chatAllowSettingsEdit) parts.push(settingsEditPrompt());
-  if (apiSettings.chatAutoPickWorldbook) parts.push(WORLDBOOK_PICK_PROMPT);
+  if (mode === 'init' && apiSettings.chatAutoPickWorldbook) parts.push(WORLDBOOK_PICK_PROMPT);
   const extra = (apiSettings.chatExtraPrompt ?? '').trim();
   if (extra) parts.push(`【用户补充要求】\n${extra}`);
   return parts.join('\n\n');
@@ -259,7 +259,7 @@ function recentStoryText(chat: STMessage[], count = 6, perMsgMax = 1500): string
     .join('\n\n');
 }
 
-export async function buildFreeChatSystem(worldbookFilter?: string[]): Promise<string> {
+export async function buildFreeChatSystem(): Promise<string> {
   const ctx = getContext();
   const chat = ctx?.chat ?? [];
   const { user, char } = { user: ctx?.name1 || '主角', char: ctx?.name2 || '角色' };
@@ -273,22 +273,8 @@ export async function buildFreeChatSystem(worldbookFilter?: string[]): Promise<s
   try {
     const indices: number[] = [];
     for (let i = Math.max(0, chat.length - 8); i < chat.length; i++) indices.push(i);
-    const allow = worldbookFilter ? new Set(worldbookFilter) : null;
-    const wi = await fetchWorldInfo(
-      chat,
-      indices,
-      user,
-      char,
-      allow
-        ? e =>
-            worldbookEntryAllowed(
-              allow,
-              String(e.world ?? ''),
-              String(e.comment ?? (e as { name?: unknown }).name ?? ''),
-              typeof e.uid === 'number' || typeof e.uid === 'string' ? e.uid : undefined,
-            )
-        : undefined,
-    );
+    // 自由对话只读当前激活的世界书条目,不做会话级条目勾选
+    const wi = await fetchWorldInfo(chat, indices, user, char);
     if (wi.trim()) blocks.push(`【世界书】\n${clip(wi, 12000)}`);
   } catch {
     /* 世界书读取失败不影响对话 */
@@ -313,16 +299,13 @@ export type CorrectionContext =
   | { ok: true; system: string; floor: number }
   | { ok: false; error: string };
 
-async function currentMvuRulesText(worldbookFilter?: string[]): Promise<string> {
+async function currentMvuRulesText(): Promise<string> {
   const manual = currentCharMvuRule().trim();
-  const allow = worldbookFilter ? new Set(worldbookFilter) : null;
-  const auto = await collectMvuRulesText(
-    allow ? (world, name, uid) => worldbookEntryAllowed(allow, world, name, uid) : undefined,
-  ).catch(() => '');
+  const auto = await collectMvuRulesText().catch(() => '');
   return expandMvuMacros(manual || auto).trim();
 }
 
-export async function buildCorrectionSystem(worldbookFilter?: string[]): Promise<CorrectionContext> {
+export async function buildCorrectionSystem(): Promise<CorrectionContext> {
   const chat = getContext()?.chat ?? [];
   const floor = prevAiFloor(chat, false);
   if (floor < 0) return { ok: false, error: '当前聊天还没有 AI 回复' };
@@ -332,7 +315,7 @@ export async function buildCorrectionSystem(worldbookFilter?: string[]): Promise
   const stateBefore = readMvuStatDataBeforeFloor(floor);
   const leaf = (msg.extra as { bbs_leaf?: { delta?: { mvuUpdate?: string } } } | undefined)?.bbs_leaf;
   const currentCmd = typeof leaf?.delta?.mvuUpdate === 'string' ? leaf.delta.mvuUpdate.trim() : '';
-  const rules = await currentMvuRulesText(worldbookFilter);
+  const rules = await currentMvuRulesText();
 
   const blocks: string[] = [systemPromptFor('correct'), currentSettingsText(false)];
   blocks.push(`【本楼正文】\n${clip(body, 12000) || '(空)'}`);

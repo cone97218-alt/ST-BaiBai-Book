@@ -933,3 +933,14 @@
 
 ### 本轮验证
 - 测试：更新/新增摘要与附件块用例；全量 21 文件 317 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.22。
+
+---
+
+## 72. 世界书条目勾选仅保留初始化模式 + 气泡 100% 宽度（2026-12-31）
+
+- **世界书条目勾选只在初始化模式生效**:自由对话只读当前激活条目、纠正变量不读世界书,两者不再做会话级条目过滤。具体:
+  - `buildFreeChatSystem()`/`buildCorrectionSystem()` 不再接收 worldbookFilter;`fetchWorldInfo` 不传过滤;`currentMvuRulesText()` 不按勾选过滤;
+  - `systemPromptFor` 里 `<WorldbookPick>` 提示只在 init 模式注入;`store` 里 AI 范围建议也只在 init 模式接收;
+  - 对话页输入框上方「世界书」按钮只在初始化模式显示;知识库同步说明。
+- **气泡占满 100% 宽度**:`.bbs-chat-bubble` 改回 `width:100%; max-width:none`(移动端同样无 88% 限制),保留 14px 圆角、用户强调色/助手底色;用户消息内容 `text-align:right` 右对齐,编辑时输入框仍左对齐。列表左右 padding 保持 0。
+- 测试:prompts.test.ts 新增 WorldbookPick 仅初始化模式用例;全量 21 文件 318 用例通过;`vue-tsc` 仅既有报错;`vite build` 成功并同步 `dist`;版本 1.5.23。

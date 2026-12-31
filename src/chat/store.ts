@@ -412,9 +412,9 @@ export function stopChat(): void {
 }
 
 async function buildSystemFor(mode: ChatMode, worldbookFilter?: string[]): Promise<{ system: string; floor?: number }> {
-  if (mode === 'free') return { system: await buildFreeChatSystem(worldbookFilter) };
+  if (mode === 'free') return { system: await buildFreeChatSystem() };
   if (mode === 'correct') {
-    const res = await buildCorrectionSystem(worldbookFilter);
+    const res = await buildCorrectionSystem();
     if (!res.ok) throw new Error(res.error);
     const chat = getContext()?.chat ?? [];
     const floor = res.floor;
@@ -782,8 +782,8 @@ async function generate(mode: ChatMode, sessionId?: string): Promise<void> {
       const clean = split.content;
       const hasPatch = patch.changes.length > 0;
       if (hasPatch) placeholder.settingsProposal = { changes: patch.changes };
-      // AI 建议的本会话世界书范围:不自动应用,存成待确认项,由用户弹窗勾选确认
-      if (pick.keep !== null && apiSettings.chatAutoPickWorldbook) {
+      // AI 建议的本会话世界书范围(仅初始化模式有意义):存成待确认项,由用户弹窗勾选确认
+      if (mode === 'init' && pick.keep !== null && apiSettings.chatAutoPickWorldbook) {
         try {
           if (pick.keep === 'all') {
             placeholder.worldbookPick = { keep: 'all', reason: pick.reason };

@@ -1240,9 +1240,10 @@ watch(
     <footer class="bbs-chat-foot">
       <div class="bbs-chat-foot-meta">
         <button
+          v-if="chatState.mode === 'init'"
           type="button"
           class="bbs-chat-wb-filter"
-          title="选择本会话要带入的世界书条目（只影响这条对话）"
+          title="选择本次初始化要处理的世界书条目（只影响这条对话）"
           @click="openWbPicker"
         >
           <Icon name="checklist" />
@@ -1689,10 +1690,10 @@ watch(
 .bbs-chat-row.assistant {
   justify-content: flex-start;
 }
-/* 对话气泡:用户靠右、AI 靠左;保留圆角与双色 */
+/* 对话气泡:左右占满 100%,保留圆角与双色;用户消息内容右对齐 */
 .bbs-chat-bubble {
-  width: auto;
-  max-width: 84%;
+  width: 100%;
+  max-width: none;
   min-width: 0;
   padding: 10px 12px;
   border: 1px solid var(--bbs-line);
@@ -1704,6 +1705,10 @@ watch(
   background: var(--bbs-accent);
   border-color: transparent;
   color: var(--bbs-accent-ink);
+  text-align: right;
+}
+.bbs-chat-row.user .bbs-chat-edit {
+  text-align: left;
 }
 .bbs-chat-bubble.is-error {
   border-color: var(--bbs-danger);
@@ -2676,11 +2681,8 @@ watch(
 
 @media (max-width: 640px) {
   .bbs-chat-bubble {
-    max-width: 88%;
-    padding: 9px 10px;
-  }
-  .bbs-chat-bubble.is-editing {
     max-width: none;
+    padding: 9px 10px;
   }
   .bbs-chat-list {
     padding: 10px 0 8px;
