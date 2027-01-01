@@ -1101,3 +1101,14 @@
 - **记录每轮实际发送**（`chat/store.ts`）：新增 `LastSentRequest { at, mode, blocks, history }`、`getLastSentRequest(sessionId?)`、`lastSentState.rev` 变更信号；`generate()` 在调模型前把「系统提示词各模块原文（含附加的【用户附加的完整资料】块）+ 对话历史（每条实际 content，含【第 N 轮…】前缀与 label）」存进内存 `lastSentBySession`（不落盘）；`deleteSession` 同步清理。即使模型报错也能看到发了什么。
 - **界面**（`pages/chat/index.vue`）：输入区上方工具行右侧新增眼睛小图标按钮「查看上一轮发送给 AI 的全文」；弹窗按模块列出所有段落——**模块标题始终可见**（名称 + 字数 + 展开/收起按钮，点标题栏也可切换），只折叠模块**内容**（默认展开）；顶部显示时间/模式/模块数/历史条数，并提供「全部展开内容 / 全部收起内容」。当前会话没发过请求时给空态提示。
 - 测试：`chat/store.test.ts` 新增 1 例（发送后记录系统模块与第 1 轮用户消息原文、删除会话清理）；修正 `prompts.test.ts` 取 `.system`。全量 23 文件 338 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.38；已 commit 并 push 到 `main`。
+
+---
+
+## 88. 纠正变量命令包装兜底 + 段号统一为界面楼层号（2027-01-01）
+
+- **背景**：MVU 的解析器（MagVarUpdate `update_variables.ts` / `structured_update.ts`）只认 `<JSONPatch>…</JSONPatch>` 里的补丁块或 `_.set(...);`（必须带分号）；裸 JSON 数组会被静默忽略。纠正模式提示词旧文案「不要输出标签」容易被模型理解成连 `<JSONPatch>` 也省掉 → 变量没写回。
+- **提示词澄清**（`chat/prompts.ts` 纠正模式）：明确不要输出的是 `<UpdateVariable>` 外层、代码围栏、`<status>`、`<StatusPlaceHolderImpl/>`（外层由代码自动包）；命令本体里的 `<JSONPatch>…</JSONPatch>`、`<Analysis>…</Analysis>`、`_.set(...);`（含分号）必须按规则原样保留。
+- **新增 `src/memory/mvuCommand.ts`**（纯函数）：`normalizeMvuCommand(raw)` / `wrapUpdateBlock(raw)` / `ensureLodashSemicolons(text)`。只修包装层：剥外层 `<UpdateVariable>` 与代码围栏；裸 JSON 补丁（数组 / 单个 op 对象 / ```json 围栏 / 前带 `<Analysis>`）→ 包 `<JSONPatch>…</JSONPatch>`；`<JSONPatch>` 只开没闭且可解析 → 补闭合；lodash 命令缺 `;` → 补分号；已有合法结构不动；认不出原样返回。
+- **接入**（`mvuSync.ts`）：`normalizeUpdateBlock = wrapUpdateBlock`（卡引擎写回正文）；标准 MVU 路径 `parseMessage` 前先 `normalizeMvuCommand` 并在自动改写时记一条诊断日志；`applyMvuUpdateForFloor` / `writeCardEditable` / `restoreMvuCommandForFloor` 入口统一规范化。摘要（副 API）输出的 `mvu_update` 走同一套兜底。
+- **段号与楼号统一**：摘要材料 `[M{i}-P{p+1}]` 改为楼层下标（与界面 `#n` 一致，0 楼是开场白，不再 +1）；纠正模式系统提示新增【目标楼层】块，写明「第 N 楼（界面 #N），不要自己估算楼号」；`knowledge.ts` 补充 `[Mn-Pm]` 含义（n=楼层号、m=楼内第 m 个非空行，只用于核查记录，不写进最终 JSON，不当成楼层号）。
+- **测试**：新增 `mvuCommand.test.ts`（9 例）；`mvuSync.test.ts` 新增 1 例（裸 JSON 补丁经纠正入口自动补 `<JSONPatch>`）；`engine.test.ts` 段号期望改为 0 起。全量 24 文件 348 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.39；已 commit 并 push 到 `main`。

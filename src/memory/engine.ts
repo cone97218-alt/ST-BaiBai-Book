@@ -92,11 +92,11 @@ function renderMessages(chat: STMessage[], indices: number[], name1: string, nam
       const who = m.is_user ? name1 || 'User' : m.name || name2 || 'Char';
       // cleanBody:裁剪到 <bbs_start>…</bbs_end>(剔除状态栏等正文外格式)+ 整块删噪声标签
       //（思维链/注释/物品旁注/自定义标签)+ 时间标签转可读文本。不再裸删标签。
-      // 只为请求材料编号;使用聊天消息序号,同一正文在单楼与批量中保持相同来源标记。
+      // 只为请求材料编号;使用聊天消息楼层号(与界面 #n 一致,0 楼是开场白),同一正文在单楼与批量中保持相同来源标记。
       const body = cleanBody(m.mes).split(/\r?\n/)
         .filter(line => line.trim())
         .map((line, p) => {
-          const excerpt = { source: `[M${i + 1}-P${p + 1}]`, text: line };
+          const excerpt = { source: `[M${i}-P${p + 1}]`, text: line };
           sources.push(excerpt);
           return `${excerpt.source} ${excerpt.text}`;
         })

@@ -54,7 +54,7 @@ export const DEFAULT_CHAT_PROMPTS: Record<ChatMode, string> = {
 - 没有需要修改的地方时,变量命令留空,并在说明里说明
 - 命令保持原有语法与格式,不要自创命令
 - 数值和对象必须来自本楼正文或用户要求,不要编造;不要重复应用已经生效的改动
-- 变量更新规则里关于在正文末尾输出 <UpdateVariable>...</UpdateVariable>、禁代码块围栏、禁 <status> 等要求,约束的是命令内容本身;你只需要把命令本体写进 JSON 的「变量命令」字段,不要输出标签、围栏、<status> 或正文。如果规则里仍出现与这里冲突的旧说法(例如要求输出标签、只输出变量块、不要输出 JSON),以这里为准
+- 变量更新规则里关于在正文末尾输出 <UpdateVariable>...</UpdateVariable>、禁代码块围栏、禁 <status>、末尾 <StatusPlaceHolderImpl/> 等要求,约束的是命令内容本身;你只需要把命令本体写进 JSON 的「变量命令」字段:不要输出 <UpdateVariable> 外层标签、代码围栏、<status>、<StatusPlaceHolderImpl/> 或正文(代码会自动给命令包上 <UpdateVariable> 外层)。但命令本体内部的格式必须按变量更新规则原样保留:规则要求用 <JSONPatch>...</JSONPatch> 包住 JSON 补丁就保留这两个标签,要求 <Analysis>...</Analysis> 就保留,要求 lodash 命令 _.set(...); 就保留且不要省略末尾分号;不要删掉这些内部标签或改写成别的格式。如果规则里仍出现与这里冲突的旧说法(例如要求只输出变量块、不要输出 JSON),以这里为准
 - 输出使用 JSON 对象,不要使用 Markdown 代码块;除权限说明允许的设置修改块外,不要输出 JSON 以外的内容
 
 输出格式:
@@ -389,6 +389,7 @@ export async function buildCorrectionSystem(): Promise<CorrectionContext> {
   const blocks: SystemBlock[] = [
     { title: '系统提示词', content: systemPromptFor('correct') },
     { title: '当前设置', content: currentSettingsText(false) },
+    { title: '目标楼层', content: `【目标楼层】\n要纠正的是当前最新 AI 楼:第 ${floor} 楼(界面显示 #${floor})。需要提及时写「本楼」或「第 ${floor} 楼」,不要自己估算或标注其他楼号。` },
     { title: '本楼正文', content: `【本楼正文】\n${clip(body, 12000) || '(空)'}` },
     { title: '本轮之前的变量', content: `【本轮之前的变量】\n${stateBefore ? JSON.stringify(stateBefore, null, 2) : '未读到'}` },
     { title: '本楼现有命令', content: `【本楼现有命令】\n${currentCmd || '(无)'}` },

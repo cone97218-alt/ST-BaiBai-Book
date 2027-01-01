@@ -13,6 +13,7 @@
  */
 import { engineActiveHere, currentCharName, isMvuMacroExpandHere, isMvuTakeoverHere, apiSettings } from '@/api/settings';
 import { diagError, diagInfo, diagWarn, registerDiagEnvProvider } from '@/core/diag';
+import { normalizeMvuCommand, wrapUpdateBlock } from './mvuCommand';
 import { getContext, setMessageText, type STMessage } from '@/st/context';
 import { toast, toastUpdate } from '@/st/toast';
 import { PLUGIN_VERSION } from '@/version';
@@ -622,13 +623,9 @@ export function recomputeMvuFrom(startFloor: number, opts?: { skipLeafless?: boo
 }
 
 const UPDATE_BLOCK_RE = /<UpdateVariable(?:\s[^>]*)?>[\s\S]*?<\/UpdateVariable\s*>/gi;
-/** 把一段命令文本规范成 <UpdateVariable>...</UpdateVariable> 块;空文本返回空串 */
+/** 把一段命令文本规范成 <UpdateVariable>...</UpdateVariable> 块(内部顺带补 <JSONPatch>/分号);空文本返回空串 */
 function normalizeUpdateBlock(raw: string): string {
-  const t = String(raw ?? '').trim();
-  if (!t) return '';
-  const m = t.match(/<UpdateVariable[^>]*>([\s\S]*?)<\/UpdateVariable\s*>/i);
-  const inner = (m ? m[1] : t).trim();
-  return inner ? `<UpdateVariable>\n${inner}\n</UpdateVariable>` : '';
+  return wrapUpdateBlock(raw);
 }
 /** 去掉正文里已有的 <UpdateVariable> 块(主模型自己输出的或我们上次写的),得到干净正文 */
 function stripUpdateBlocks(text: string): string {
@@ -737,8 +734,13 @@ async function recomputeOnce(startFloor: number, skipLeafless = false): Promise<
     if (update) {
       updates.push({ floor: f, text: update });
       try {
+        // 兜底规范化:裸 JSON 补丁自动包 <JSONPatch>、lodash 命令缺分号自动补(模型漏标签时 MVU 会静默忽略)
+        const cmd = normalizeMvuCommand(update);
+        if (cmd && cmd !== update) {
+          diagInfo('mvu', `第 ${f} 楼变量命令已自动补全包装(<JSONPatch>/分号)`, `原命令: ${update.slice(0, 300)}`);
+        }
         // parseMessage 内部会自己克隆 old_data,这里直接传 prev,省一次整份深拷贝
-        const parsed = await mvu.parseMessage!(update, prev);
+        const parsed = await mvu.parseMessage!(cmd || update, prev);
         if (parsed && isPlainObject(parsed)) next = parsed;
       } catch (e) {
         console.warn(`[柏宝书] 解析第 ${f} 楼 MVU 更新命令失败`, e);
@@ -868,7 +870,7 @@ export async function writeCurrentMvuEditable(text: string): Promise<{ ok: boole
 }
 
 async function writeCardEditable(text: string): Promise<{ ok: boolean; error?: string }> {
-  const cmd = String(text ?? '').trim();
+  const cmd = normalizeMvuCommand(String(text ?? '').trim());
   if (!cmd) return { ok: false, error: '命令不能为空' };
   const ctx = getContext();
   const chatLoose = (ctx?.chat ?? []) as unknown as Array<Record<string, unknown>>;
@@ -899,7 +901,7 @@ async function writeCardEditable(text: string): Promise<{ ok: boolean; error?: s
  *  - 卡引擎(某一日):改叶子命令 → 重写正文 <UpdateVariable> 块并触发卡脚本重算。
  */
 export async function applyMvuUpdateForFloor(floor: number, command: string): Promise<{ ok: boolean; error?: string }> {
-  const cmd = String(command ?? '').trim();
+  const cmd = normalizeMvuCommand(String(command ?? '').trim());
   if (!cmd) return { ok: false, error: '命令为空' };
   if (!isMvuTakeoverHere()) return { ok: false, error: '未开启 MVU 变量接管' };
   const ctx = getContext();
@@ -942,7 +944,7 @@ export async function applyMvuUpdateForFloor(floor: number, command: string): Pr
 /** 撤回纠正:把某楼的变量命令恢复成覆盖前的旧命令(允许为空)并重放 */
 export async function restoreMvuCommandForFloor(floor: number, oldCommand: string): Promise<{ ok: boolean; error?: string }> {
   if (!isMvuTakeoverHere()) return { ok: false, error: '未开启 MVU 变量接管' };
-  const cmd = String(oldCommand ?? '').trim();
+  const cmd = normalizeMvuCommand(String(oldCommand ?? '').trim());
   const ctx = getContext();
   const chat = ctx?.chat ?? [];
   const msg = chat[floor] as

@@ -200,7 +200,7 @@ describe('summary request roles', () => {
       { role: 'system', content: thinking },
     ]);
     expect(tail[0].content).not.toContain('The first response.');
-    expect(tail[1].content).toContain('[M1-P1] The first response.');
+    expect(tail[1].content).toContain('[M0-P1] The first response.');
     // 已取消预填充:末尾是 system 检查清单,不再有 assistant 预填充
     expect(tail.at(-1)?.role).toBe('system');
     expect(thinking).toContain('<thinking>');
@@ -266,18 +266,18 @@ describe('summary request roles', () => {
 
     expect(client.requestViaMainApi).toHaveBeenCalledOnce();
     const material = vi.mocked(client.requestViaMainApi).mock.calls[0][0].at(-2)?.content ?? '';
-    expect(material).toContain('【用户·User】\n[M1-P1] Start the story.');
+    expect(material).toContain('【用户·User】\n[M0-P1] Start the story.');
     expect(material).toContain([
       '【角色·Character】',
-      `[M2-P1] (起始时间:${summary.timeStart})`,
-      '[M2-P2] <content>',
-      '[M2-P3] The first response.',
-      '[M2-P4] The second paragraph.',
-      '[M2-P5] </content>',
-      `[M2-P6] (结束时间:${summary.timeEnd})`,
+      `[M1-P1] (起始时间:${summary.timeStart})`,
+      '[M1-P2] <content>',
+      '[M1-P3] The first response.',
+      '[M1-P4] The second paragraph.',
+      '[M1-P5] </content>',
+      `[M1-P6] (结束时间:${summary.timeEnd})`,
     ].join('\n'));
     expect(material).not.toContain('Discarded');
-    expect(material).not.toContain('[M2-P7]');
+    expect(material).not.toContain('[M1-P7]');
     expect(chat[0].mes).toBe('Start the story.');
     expect(chat[1].mes).toBe(body);
     expect(chat[1].extra?.bbs_leaf?.text).toBe(summary.summary);
@@ -314,8 +314,8 @@ describe('summary request roles', () => {
     expect(material.split(SOURCE_HINTS_HEADER)).toHaveLength(2);
     const hints = material.split(SOURCE_HINTS_HEADER)[1];
     const expected = [
-      `[M1-P1] ${userBody}`,
-      ...paragraphs.map((text, index) => `[M2-P${index + 3}] ${text}`),
+      `[M0-P1] ${userBody}`,
+      ...paragraphs.map((text, index) => `[M1-P${index + 3}] ${text}`),
     ];
     for (const line of expected) {
       expect(hints.split(line)).toHaveLength(2);
@@ -346,11 +346,11 @@ describe('summary request roles', () => {
     const material = vi.mocked(client.requestViaMainApi).mock.calls[0][0].at(-2)!.content;
     const hints = material.split(SOURCE_HINTS_HEADER)[1];
     expect(material).toContain(history);
-    expect(hints).toContain(`[M3-P1] ${body}`);
+    expect(hints).toContain(`[M2-P1] ${body}`);
     expect(hints).not.toContain(history);
-    expect(hints).not.toContain('[M1-');
+    expect(hints).not.toContain('[M0-');
     expect(material).not.toContain(future);
-    expect(hints).not.toContain('[M4-');
+    expect(hints).not.toContain('[M3-');
   });
 
   it('includes source marker overhead when splitting batches by input size', () => {
@@ -366,7 +366,7 @@ describe('summary request roles', () => {
     const body = '能见度不足三十米。'.repeat(8);
     const chat = [message(false, { mes: body }), message(false, { mes: body })];
     useChat(chat);
-    expect((`【角色·Character】\n[M1-P1] ${body}`.length) * 2).toBeLessThan(500);
+    expect((`【角色·Character】\n[M0-P1] ${body}`.length) * 2).toBeLessThan(500);
 
     expect(planBatches(chat, [0, 1], 500, 10)).toEqual([[0], [1]]);
   });
@@ -411,11 +411,11 @@ describe('summary request roles', () => {
     expect(tail[0].content).not.toContain('The first response.');
     expect(tail[0].content).toContain(COMPOSITION_HEADING);
     expect(tail[1].content).not.toContain('【批量任务说明(关键)】');
-    expect(tail[1].content).toContain('━━ 第 1 楼 ━━\n【用户·User】\n[M1-P1] Start the story.');
-    expect(tail[1].content).toContain('[M2-P1] The first response.');
-    expect(tail[1].content).toContain('━━ 第 2 楼 ━━\n【用户·User】\n[M3-P1] Continue the story.');
-    expect(tail[1].content).toContain('[M4-P1] The second response.');
-    expect(tail[1].content.match(/\[M\d+-P\d+\]/g)).toEqual(['[M1-P1]', '[M2-P1]', '[M3-P1]', '[M4-P1]']);
+    expect(tail[1].content).toContain('━━ 第 1 楼 ━━\n【用户·User】\n[M0-P1] Start the story.');
+    expect(tail[1].content).toContain('[M1-P1] The first response.');
+    expect(tail[1].content).toContain('━━ 第 2 楼 ━━\n【用户·User】\n[M2-P1] Continue the story.');
+    expect(tail[1].content).toContain('[M3-P1] The second response.');
+    expect(tail[1].content.match(/\[M\d+-P\d+\]/g)).toEqual(['[M0-P1]', '[M1-P1]', '[M2-P1]', '[M3-P1]']);
     expect(tail[1].content.indexOf('The first response.')).toBeLessThan(tail[1].content.indexOf('The second response.'));
     expect([chat[1], chat[3]].map(m => m.extra?.bbs_leaf?.text)).toEqual(floors.map(f => f.summary));
   });
@@ -437,10 +437,10 @@ describe('summary request roles', () => {
     const [first, second] = material.split('━━ 第 2 楼 ━━');
     expect(first.split(SOURCE_HINTS_HEADER)).toHaveLength(2);
     expect(second.split(SOURCE_HINTS_HEADER)).toHaveLength(2);
-    expect(first.split(SOURCE_HINTS_HEADER)[1]).toContain(`[M2-P1] ${bodies[0]}`);
-    expect(first).not.toContain('[M4-P1]');
-    expect(second.split(SOURCE_HINTS_HEADER)[1]).toContain(`[M4-P1] ${bodies[1]}`);
-    expect(second).not.toContain('[M2-P1]');
+    expect(first.split(SOURCE_HINTS_HEADER)[1]).toContain(`[M1-P1] ${bodies[0]}`);
+    expect(first).not.toContain('[M3-P1]');
+    expect(second.split(SOURCE_HINTS_HEADER)[1]).toContain(`[M3-P1] ${bodies[1]}`);
+    expect(second).not.toContain('[M1-P1]');
     expect([chat[1], chat[3]].map(m => m.mes)).toEqual(bodies);
     expect([chat[1], chat[3]].map(m => m.extra?.bbs_leaf?.text)).toEqual(floors.map(f => f.summary));
   });

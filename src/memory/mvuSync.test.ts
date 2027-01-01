@@ -576,3 +576,21 @@ describe('变量更新弹窗提示(apiSettings.mvuUpdateNotify)', () => {
     }
   });
 });
+
+describe('纠正命令规范化(裸 JSON 补丁自动补 <JSONPatch>)', () => {
+  it('applyMvuUpdateForFloor 收到裸 JSON 补丁时,存进叶子前自动包 <JSONPatch>', async () => {
+    const chat = [msg(true), msg(false, leafWithUpdate('add a 5'))];
+    useCtx(chat);
+    fakeMvu.store.set(0, { stat_data: { a: 0 } });
+    fakeMvu.store.set(1, { stat_data: { a: 5 } });
+
+    const ops = [{ op: 'replace', path: '/a', value: 7 }];
+    const res = await applyMvuUpdateForFloor(1, JSON.stringify(ops));
+
+    expect(res.ok).toBe(true);
+    const leaf = (chat[1].extra as { bbs_leaf?: { delta?: { mvuUpdate?: string } } }).bbs_leaf;
+    expect(leaf?.delta?.mvuUpdate).toContain('<JSONPatch>');
+    expect(leaf?.delta?.mvuUpdate).toContain('"value": 7');
+    expect(leaf?.delta?.mvuUpdate).toContain('</JSONPatch>');
+  });
+});
