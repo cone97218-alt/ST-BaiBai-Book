@@ -1084,7 +1084,8 @@ export function buildSummaryPrompt(a: BuildArgs): { system: string; user: string
     let mvuState = '';
     if (isMvuTakeoverHere()) {
       const manual = currentCharMvuRule().trim();
-      const body = expandMvuMacros(manual || (a.mvuRules ?? '').trim());
+      // a.mvuRules 已由 engine 预渲染({{宏}} + EJS);这里保底再展一次宏(对已展文本无副作用),仅当调用方没传时回落手动规则
+      const body = expandMvuMacros((a.mvuRules ?? '').trim() || manual);
       mvuRules = buildMvuRulesSection(body);
       mvuField = MVU_FIELD_TMPL;
       mvuState = buildMvuStateBlock(a.mvuState ?? null);

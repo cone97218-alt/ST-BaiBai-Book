@@ -4,7 +4,7 @@
  */
 import { apiSettings, currentCharMvuRule, currentCharName, getChannelForTask, getPromptModulesHere, isCurrentChatExcluded, isCustomVarsEnabledHere, isImmediateSummaryHere, isMvuMacroExpandHere, isMvuTakeoverHere } from '@/api/settings';
 import { recentDiagText } from '@/core/diag';
-import { fetchCharCard, fetchUserPersona, fetchWorldInfo, prevAiFloor, resolveKeepStart } from '@/memory/engine';
+import { fetchCharCard, fetchUserPersona, fetchWorldInfo, prevAiFloor, renderWorldInfoText, resolveKeepStart } from '@/memory/engine';
 import { buildHistoryInjectionText, buildStateInjectionText } from '@/memory/inject';
 import { extractJsonObject } from '@/memory/json';
 import { cardEngineLabel, collectMvuRulesText, expandMvuMacros, isCardEngineAvailable, isMvuBridgeAvailable, readMvuStatDataBeforeFloor } from '@/memory/mvuSync';
@@ -243,11 +243,6 @@ export function systemPromptFor(mode: ChatMode): string {
 
 /* ============ 自由对话:上下文 ============ */
 
-function clip(text: string, max: number): string {
-  const t = String(text ?? '').trim();
-  return t.length > max ? `${t.slice(0, max)}…` : t;
-}
-
 function onOff(b: boolean): string {
   return b ? '开' : '关';
 }
@@ -340,19 +335,22 @@ export async function buildFreeChatSystem(): Promise<{ system: string; blocks: S
   if (persona) push('主角设定', `【主角设定】\n${persona}`);
 
   try {
+    // 激活扫描窗口跟随柏宝书设置(resolveKeepStart = keepRecent 保留窗口),与主模型看到的最近剧情完全一致;
+    // 扫描文本只用于匹配条目,不会作为内容发给模型。
+    const start = resolveKeepStart(chat);
     const indices: number[] = [];
-    for (let i = Math.max(0, chat.length - 8); i < chat.length; i++) indices.push(i);
-    // 自由对话只读当前激活的世界书条目,不做会话级条目勾选;EJS 条件条目按最新楼变量求值
+    for (let i = start; i < chat.length; i++) indices.push(i);
+    // 自由对话只读当前激活的世界书条目,不做会话级条目勾选;EJS 条件条目按最新楼变量求值;全文发送,不做字数截断
     const wi = await fetchWorldInfo(chat, indices, user, char, undefined, { stateFloor: 'latest' });
-    if (wi.trim()) push('世界书', `【世界书】\n${clip(wi, 12000)}`);
+    if (wi.trim()) push('世界书', `【世界书】\n${wi}`);
   } catch {
     /* 世界书读取失败不影响对话 */
   }
 
   const state = buildStateInjectionText();
-  if (state.trim()) push('当前状态', `【当前状态】\n${clip(state, 8000)}`);
+  if (state.trim()) push('当前状态', `【当前状态】\n${state}`);
   const history = buildHistoryInjectionText();
-  if (history.trim()) push('历史摘要', `【历史摘要】\n${clip(history, 8000)}`);
+  if (history.trim()) push('历史摘要', `【历史摘要】\n${history}`);
   const recent = recentStoryText(chat);
   if (recent) push('最近剧情', `【最近剧情】\n${recent}`);
 
@@ -368,14 +366,19 @@ export type CorrectionContext =
   | { ok: true; system: string; blocks: SystemBlock[]; floor: number }
   | { ok: false; error: string };
 
-async function currentMvuRulesText(): Promise<string> {
+async function currentMvuRulesText(floor: number): Promise<string> {
   const manual = currentCharMvuRule().trim();
   const auto = await collectMvuRulesText().catch(() => '');
-  return expandMvuMacros(manual || auto).trim();
+  const raw = expandMvuMacros(manual || auto).trim();
+  if (!raw) return '';
+  // 规则文本执行提示词模板的 EJS(<% %>):按「本楼之前」的变量快照求值(与下方【本轮之前的变量】同基准),
+  // 副 API 拿到的是成品规则而非 <% %> 代码;渲染失败内部退回原文。
+  return renderWorldInfoText(raw, Math.max(0, floor - 1));
 }
 
 export async function buildCorrectionSystem(): Promise<CorrectionContext> {
-  const chat = getContext()?.chat ?? [];
+  const ctx = getContext();
+  const chat = ctx?.chat ?? [];
   const floor = prevAiFloor(chat, false);
   if (floor < 0) return { ok: false, error: '当前聊天还没有 AI 回复' };
   const msg = chat[floor];
@@ -384,17 +387,31 @@ export async function buildCorrectionSystem(): Promise<CorrectionContext> {
   const stateBefore = readMvuStatDataBeforeFloor(floor);
   const leaf = (msg.extra as { bbs_leaf?: { delta?: { mvuUpdate?: string } } } | undefined)?.bbs_leaf;
   const currentCmd = typeof leaf?.delta?.mvuUpdate === 'string' ? leaf.delta.mvuUpdate.trim() : '';
-  const rules = await currentMvuRulesText();
+  const rules = await currentMvuRulesText(floor);
+  const { user, char } = { user: ctx?.name1 || '主角', char: ctx?.name2 || '角色' };
 
   const blocks: SystemBlock[] = [
     { title: '系统提示词', content: systemPromptFor('correct') },
     { title: '当前设置', content: currentSettingsText(false) },
     { title: '目标楼层', content: `【目标楼层】\n要纠正的是当前最新 AI 楼:第 ${floor} 楼(界面显示 #${floor})。需要提及时写「本楼」或「第 ${floor} 楼」,不要自己估算或标注其他楼号。` },
-    { title: '本楼正文', content: `【本楼正文】\n${clip(body, 12000) || '(空)'}` },
+  ];
+  try {
+    // 纠正模式也带激活的世界书条目(渲染后的成品):字段语义、状态格式有出处,方便模型对齐命令写法。
+    // 激活扫描窗口同自由对话(keepRecent);条目变量按「本楼之前」求值,与本轮之前的变量同基准。
+    const start = resolveKeepStart(chat);
+    const indices: number[] = [];
+    for (let i = start; i < chat.length; i++) indices.push(i);
+    const wi = await fetchWorldInfo(chat, indices, user, char, undefined, { stateFloor: Math.max(0, floor - 1) });
+    if (wi.trim()) blocks.push({ title: '世界书', content: `【世界书】\n${wi}` });
+  } catch {
+    /* 世界书读取失败不影响纠正 */
+  }
+  blocks.push(
+    { title: '本楼正文', content: `【本楼正文】\n${body || '(空)'}` },
     { title: '本轮之前的变量', content: `【本轮之前的变量】\n${stateBefore ? JSON.stringify(stateBefore, null, 2) : '未读到'}` },
     { title: '本楼现有命令', content: `【本楼现有命令】\n${currentCmd || '(无)'}` },
     { title: '变量更新规则', content: `【变量更新规则】\n${rules || '(未找到规则,请只按上面的要求输出)'}` },
-  ];
+  );
   return { ok: true, system: blocks.map(b => b.content).join('\n\n'), blocks, floor };
 }
 

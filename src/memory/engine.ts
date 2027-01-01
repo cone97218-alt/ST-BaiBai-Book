@@ -14,7 +14,7 @@ import { buildBatchSummaryPrompt, buildBatchThinking, buildCharCardSystem, build
 import { clampToTimeTags, cleanBody, parseTimeRange, syncTimeTagRegex, writeItemLogTag, writeVarLogTag } from './timeTag';
 import { renderSourceHints, type SourceExcerpt } from './sourceHints';
 import { filterDeltaByModules } from './promptModules';
-import { clearMvuManualFlag, collectMvuRulesText, mvuLeafCommandAt, readMvuStatDataBeforeFloor, recomputeMvuFrom, seedMvuFloorIfMissing } from './mvuSync';
+import { clearMvuManualFlag, collectMvuRulesText, expandMvuMacros, mvuLeafCommandAt, readMvuStatDataBeforeFloor, recomputeMvuFrom, seedMvuFloorIfMissing } from './mvuSync';
 import { memory, recomputeDerived, scheduleLeafFlush } from './store';
 import type { LeafExtra, SummaryDelta } from './types';
 import { scheduleVectorIndex } from './vector';
@@ -227,6 +227,15 @@ async function renderWorldInfoContent(content: string, entry?: WorldInfoEntry, f
     console.log('[柏宝书] 世界书 EJS 渲染失败(退回未执行文本):', e);
   }
   return text;
+}
+
+/**
+ * 把任意文本按世界书同款流程渲染(供 MVU 变量更新规则等非条目文本复用):
+ * 展 {{宏}} + 执行提示词模板的 EJS(<% %>),让「按变量条件开关的规则段」拿到成品而非代码。
+ * floor 省略 = 按最新楼的变量快照求值;渲染失败退回原文(内部已记诊断日志)。
+ */
+export async function renderWorldInfoText(content: string, floor?: number): Promise<string> {
+  return renderWorldInfoContent(content, undefined, floor);
 }
 
 /**
@@ -1323,12 +1332,16 @@ async function summarizeFloorWork(
   const charCard = fetchCharCard();
   const persona = fetchUserPersona();
 
-  // MVU 接管:自动读到的 [mvu_update] 条目(手动覆盖时不读) + 本轮之前的 MVU stat_data
+  // MVU 接管:变量更新规则(手动 > 自动读 [mvu_update] 条目) + 本轮之前的 MVU stat_data
+  // 规则文本在这里统一渲染(展 {{宏}} + 执行提示词模板的 EJS),按「本段剧情开始前」的变量快照求值,
+  // 与世界书条目同基准——副 API 拿到的是成品规则,而不是 <% %> 代码。
   let mvuRules: string | undefined;
   let mvuState: Record<string, unknown> | null | undefined;
   if (isMvuTakeoverHere() && isBuiltinSummaryPrompt()) {
     try {
-      if (!currentCharMvuRule().trim()) mvuRules = await collectMvuRulesText();
+      const manualRule = currentCharMvuRule().trim();
+      const rawRules = manualRule || (await collectMvuRulesText().catch(() => ''));
+      mvuRules = rawRules ? await renderWorldInfoText(expandMvuMacros(rawRules), Math.max(0, beforeIndex - 1)) : '';
       mvuState = readMvuStatDataBeforeFloor(aiFloor);
     } catch (e) {
       console.warn('[柏宝书] 读取 MVU 变量/规则失败(不影响摘要)', e);

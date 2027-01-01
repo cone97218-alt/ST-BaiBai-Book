@@ -307,3 +307,51 @@ describe('自由对话上下文:最近剧情跟随 keepRecent 且不截断', () 
     }
   });
 });
+
+describe('自由对话:世界书激活窗口跟随 keepRecent 且全文不截断', () => {
+  it('扫描文本覆盖保留窗口全部楼层;激活条目全文发送(14000 字不被 12000 上限截断)', async () => {
+    const context = await import('@/st/context');
+    const { buildFreeChatSystem } = await import('./prompts');
+    const chat = [
+      { name: 'User', is_user: true, is_system: false, mes: 'OLD_USER_MARKER' },
+      { name: 'Char', is_user: false, is_system: false, mes: 'OLD_AI_MARKER' },
+      { name: 'User', is_user: true, is_system: false, mes: 'MID_USER_MARKER' },
+      { name: 'Char', is_user: false, is_system: false, mes: 'KEEP_AI_MARKER' },
+      { name: 'Char', is_user: false, is_system: false, mes: 'LATEST_AI_MARKER' },
+    ];
+    const spy = vi.spyOn(context, 'getContext').mockReturnValue({
+      chat,
+      name1: 'User',
+      name2: 'Char',
+      getCurrentChatId: () => 'c1',
+    } as unknown as import('@/st/context').STContext);
+    let capturedScan: string[] = [];
+    const hugeContent = 'W'.repeat(14000) + 'WORLDBOOK_TAIL_MARKER';
+    const entry = { world: 'Book', comment: '长条目', content: hugeContent, uid: 1, position: 0, order: 100 };
+    vi.spyOn(context, 'getCheckWorldInfo').mockImplementation(async () =>
+      async (scanText: string[]) => {
+        capturedScan = scanText;
+        return { allActivatedEntries: new Set([entry]) } as never;
+      },
+    );
+    const prevKeep = apiSettings.keepRecent;
+    try {
+      apiSettings.keepRecent = 2; // AI 楼 1、3、4 → 保留窗口从第 3 条(索引 3)起
+      const { system } = await buildFreeChatSystem();
+      // 全文发送:14000+ 字条目不被截断
+      expect(system).toContain('WORLDBOOK_TAIL_MARKER');
+      expect(system).toContain(hugeContent);
+      // 激活扫描窗口 = keepRecent 保留窗口:只扫第 3、4 楼
+      const scan = capturedScan.join('\n');
+      expect(scan).toContain('KEEP_AI_MARKER');
+      expect(scan).toContain('LATEST_AI_MARKER');
+      expect(scan).not.toContain('OLD_AI_MARKER');
+      expect(scan).not.toContain('OLD_USER_MARKER');
+      expect(scan).not.toContain('MID_USER_MARKER');
+    } finally {
+      apiSettings.keepRecent = prevKeep;
+      spy.mockRestore();
+      vi.restoreAllMocks();
+    }
+  });
+});

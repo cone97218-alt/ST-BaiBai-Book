@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as context from '@/st/context';
 import type { STContext, STMessage, WorldInfoEntry } from '@/st/context';
 import { apiSettings } from '@/api/settings';
-import { fetchWorldInfo } from './engine';
+import { fetchWorldInfo, renderWorldInfoText } from './engine';
 
 const msg = (isUser: boolean): STMessage => ({
   name: isUser ? 'User' : 'Char',
@@ -101,5 +101,22 @@ describe('fetchWorldInfo: 世界书 EJS(提示词模板)兼容', () => {
 
     expect(out).toContain('COND_SHOW');
     expect(prepareCalls).toHaveLength(0);
+  });
+});
+
+describe('renderWorldInfoText: 非条目文本(MVU 变量更新规则)的宏+EJS 渲染', () => {
+  it('执行 EJS 并把 floor 传成 message_id(读那一楼的变量快照)', async () => {
+    const out = await renderWorldInfoText('<% if (getvar("stat_data.x") > 0) { %>COND_SHOW<% } %>', 2);
+    expect(out).toBe('显示内容');
+    expect(prepareCalls[0].env.message_id).toBe(2);
+    expect(prepareCalls[0].floor).toBe(2);
+  });
+
+  it('无 EJS 标签的纯文本不调模板插件;floor 省略时不带 message_id(默认最新楼)', async () => {
+    expect(await renderWorldInfoText('纯规则文本')).toBe('纯规则文本');
+    expect(prepareCalls).toHaveLength(0);
+    await renderWorldInfoText('<% if (1) { %>X<% } %>');
+    expect(prepareCalls[0].env.message_id).toBeUndefined();
+    expect(prepareCalls[0].floor).toBeUndefined();
   });
 });

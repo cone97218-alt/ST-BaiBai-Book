@@ -265,13 +265,24 @@ describe('MVU 变量接管:提示词附加段', () => {
     expect(thinking).not.toMatch(/\{\{\w+\}\}/);
   });
 
-  it('manual rule override wins over auto-read entries', () => {
+  it('uses the passed mvuRules verbatim (manual>auto precedence now enforced by engine before EJS render)', () => {
     apiSettings.mvuTakeoverByChar = { '': true };
     apiSettings.mvuRuleByChar = { '': 'MANUAL_MVU_RULE' };
     apiSettings.promptModulesByChar = {};
+    // 1.5.43 起 engine 在调 buildSummaryPrompt 前就完成「手动优先于自动读取」的合并 + {{宏}} + EJS 渲染,
+    // 所以这里传了 mvuRules 就直接用它;只有调用方没传(旧路径)才回落手动规则。
     const parts = buildSummaryPrompt({ ...baseArgs, mvuRules: 'AUTO_RULE_SENTINEL', mvuState: null });
+    expect(parts.system).toContain('AUTO_RULE_SENTINEL');
+    expect(parts.system).not.toContain('MANUAL_MVU_RULE');
+    expect(parts.user).toContain('MVU 当前变量:未读到');
+  });
+
+  it('falls back to the manual rule when caller passes no mvuRules (legacy callers)', () => {
+    apiSettings.mvuTakeoverByChar = { '': true };
+    apiSettings.mvuRuleByChar = { '': 'MANUAL_MVU_RULE' };
+    apiSettings.promptModulesByChar = {};
+    const parts = buildSummaryPrompt({ ...baseArgs, mvuState: null });
     expect(parts.system).toContain('MANUAL_MVU_RULE');
-    expect(parts.system).not.toContain('AUTO_RULE_SENTINEL');
     expect(parts.user).toContain('MVU 当前变量:未读到');
   });
 
