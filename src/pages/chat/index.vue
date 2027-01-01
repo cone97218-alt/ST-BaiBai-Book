@@ -664,8 +664,8 @@ const ctxOpen = ref(false);
 const ctxPreview = ref('');
 const ctxPreviewLoading = ref(false);
 const ATTACH_OPTIONS = [
-  { key: 'mvuRule', label: 'MVU 变量规则（完整）', hint: '当前角色手动填写的规则；没有时附上自动读取的 [mvu_update] 规则' },
-  { key: 'varTemplates', label: '自定义变量模板（完整）', hint: '全局 / 角色 / 聊天三层模板的结构、含义、规则' },
+  { key: 'mvuRule', label: 'MVU 变量规则原文', hint: '当前角色手动填写的规则,没有时附上自动读取的 [mvu_update] 规则;保留原文,方便 AI 审阅或改写规则' },
+  { key: 'varTemplates', label: '自定义变量模板', hint: '全局 / 角色 / 聊天三层模板的结构、含义、规则' },
 ];
 const currentAttachments = computed(() => sessionAttachmentsOf(activeSession(chatState.mode)));
 const attachCount = computed(() =>

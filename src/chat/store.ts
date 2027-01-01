@@ -6,9 +6,9 @@
 import { reactive } from 'vue';
 import { mainApiAvailable, requestCompletion, requestViaMainApi, type ChatMsg } from '@/api/client';
 import { addWorldbookLog, apiSettings, currentCharKey, currentCharMvuRule, getChannelForTask, markWorldbookLogUndoneByBackup, setCurrentCharMvuRule } from '@/api/settings';
-import { prevAiFloor, renderWorldInfoText } from '@/memory/engine';
+import { prevAiFloor } from '@/memory/engine';
 import { refreshInjection } from '@/memory/inject';
-import { applyMvuUpdateForFloor, collectMvuRulesText, expandMvuMacros, restoreMvuCommandForFloor } from '@/memory/mvuSync';
+import { applyMvuUpdateForFloor, collectMvuRulesText, restoreMvuCommandForFloor } from '@/memory/mvuSync';
 import { memory, replaceVarsTemplate } from '@/memory/store';
 import type { JsonValue } from '@/memory/types';
 import { getContext } from '@/st/context';
@@ -1129,17 +1129,17 @@ export async function buildAttachmentText(keys: string[] | undefined): Promise<s
   if (keys.includes('mvuRule')) {
     const manual = currentCharMvuRule().trim();
     const auto = manual ? '' : (await collectMvuRulesText().catch(() => '')).trim();
-    const raw = (manual || auto).trim();
-    // 与摘要/纠正同款:规则先展 {{宏}} 再执行提示词模板的 EJS,发给模型的是成品而非 <% %> 代码
-    const text = raw ? await renderWorldInfoText(expandMvuMacros(raw)) : '';
-    blocks.push(`【附加内容：MVU 变量规则（完整）】\n${text || '(当前没有可用的 MVU 变量规则)'}`);
+    // 附件定位是「完整原文」:渲染版规则已经随激活条目出现在自由对话的【世界书】里,
+    // 附件的独特价值是让 AI 看到带条件逻辑的源码,方便审规则、改规则,故保留原文不渲染。
+    const text = manual || auto;
+    blocks.push(`【附加内容 · MVU 变量规则原文】\n${text || '(当前没有可用的 MVU 变量规则)'}`);
   }
   if (keys.includes('varTemplates')) {
     const g = formatTplForAttach('全局模板', memory.varTemplates.global);
     const c = formatTplForAttach('角色模板', memory.varTemplates.char);
     const ch = formatTplForAttach('聊天模板', memory.varTemplates.chat);
     const all = [g, c, ch].filter(Boolean).join('\n\n');
-    blocks.push(`【附加内容：自定义变量模板（完整）】\n${all || '(当前没有配置自定义变量模板)'}`);
+    blocks.push(`【附加内容 · 自定义变量模板】\n${all || '(当前没有配置自定义变量模板)'}`);
   }
   return blocks.join('\n\n');
 }
