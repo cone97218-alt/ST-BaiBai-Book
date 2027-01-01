@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ensureLodashSemicolons, normalizeMvuCommand, wrapUpdateBlock } from './mvuCommand';
+import { checkPatchOpsApplied, ensureLodashSemicolons, extractPatchOps, normalizeMvuCommand, wrapUpdateBlock } from './mvuCommand';
 
 const OPS = [
   { op: 'replace', path: '/位置_时间/当前地点', value: '滨海市外景' },
@@ -65,5 +65,38 @@ describe('normalizeMvuCommand: 包装层兜底', () => {
     expect(normalizeMvuCommand('{"a":1}')).toBe('{"a":1}');
     expect(normalizeMvuCommand('自然语言说明')).toBe('自然语言说明');
     expect(normalizeMvuCommand('')).toBe('');
+  });
+});
+
+describe('checkPatchOpsApplied: 逐条核对操作是否生效', () => {
+  const before = { 资产: { 金币: 10 }, 世界: { 时间: '16:35' }, 孩子: { 好感: [5, '描述'] } };
+
+  it('replace 与 delta(含 [数值, 描述] 形式)都生效时不报问题', () => {
+    const after = { 资产: { 金币: 16 }, 世界: { 时间: '16:50' }, 孩子: { 好感: [6, '描述'] } };
+    const ops = [
+      { op: 'replace', path: '/世界/时间', value: '16:50' },
+      { op: 'delta', path: '/资产/金币', value: 6 },
+      { op: 'delta', path: '/孩子/好感', value: 1 },
+    ];
+    expect(checkPatchOpsApplied(before, after, ops)).toEqual([]);
+  });
+
+  it('delta 未变化 / 路径不存在 / replace 不一致 都能报出来', () => {
+    const after = { 资产: { 金币: 10 }, 世界: { 时间: '16:50' } };
+    const ops = [
+      { op: 'delta', path: '/资产/金币', value: 6 },
+      { op: 'delta', path: '/资产/银币', value: 2 },
+      { op: 'replace', path: '/世界/时间', value: '17:00' },
+    ];
+    const bad = checkPatchOpsApplied(before, after, ops);
+    expect(bad.map(b => b.path)).toEqual(['/资产/金币', '/资产/银币', '/世界/时间']);
+    expect(bad[1].reason).toContain('不存在');
+    expect(bad[2].reason).toContain('不一致');
+  });
+
+  it('extractPatchOps 只解析 <JSONPatch> 块,lodash 命令返回 null', () => {
+    const ops = extractPatchOps(`<JSONPatch>${JSON.stringify([{ op: 'delta', path: '/a', value: 1 }])}</JSONPatch>`);
+    expect(ops).toEqual([{ op: 'delta', path: '/a', value: 1 }]);
+    expect(extractPatchOps("_.set('a', 1);")).toBeNull();
   });
 });

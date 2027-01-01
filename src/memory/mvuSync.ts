@@ -13,7 +13,7 @@
  */
 import { engineActiveHere, currentCharName, isMvuMacroExpandHere, isMvuTakeoverHere, apiSettings } from '@/api/settings';
 import { diagError, diagInfo, diagWarn, registerDiagEnvProvider } from '@/core/diag';
-import { normalizeMvuCommand, wrapUpdateBlock } from './mvuCommand';
+import { checkPatchOpsApplied, extractPatchOps, normalizeMvuCommand, wrapUpdateBlock } from './mvuCommand';
 import { getContext, setMessageText, type STMessage } from '@/st/context';
 import { toast, toastUpdate } from '@/st/toast';
 import { PLUGIN_VERSION } from '@/version';
@@ -741,7 +741,27 @@ async function recomputeOnce(startFloor: number, skipLeafless = false): Promise<
         }
         // parseMessage 内部会自己克隆 old_data,这里直接传 prev,省一次整份深拷贝
         const parsed = await mvu.parseMessage!(cmd || update, prev);
-        if (parsed && isPlainObject(parsed)) next = parsed;
+        if (parsed && isPlainObject(parsed)) {
+          next = parsed;
+          // 诊断:逐条核对 JSONPatch 操作是否真的生效(MVU 对无效 op 会静默跳过)
+          try {
+            const ops = extractPatchOps(cmd || update);
+            if (ops && isPlainObject(prev.stat_data) && isPlainObject(parsed.stat_data)) {
+              const bad = checkPatchOpsApplied(
+                prev.stat_data as Record<string, unknown>,
+                parsed.stat_data as Record<string, unknown>,
+                ops,
+              );
+              if (bad.length) {
+                const detail = bad.map(b => `${b.op} ${b.path}: ${b.reason}`).join('\n');
+                diagWarn('mvu', `第 ${f} 楼有 ${bad.length}/${ops.length} 个变量操作未生效`, detail);
+                console.warn(`[柏宝书] 第 ${f} 楼变量命令有操作未生效:`, bad);
+              }
+            }
+          } catch {
+            /* 诊断失败不影响写回 */
+          }
+        }
       } catch (e) {
         console.warn(`[柏宝书] 解析第 ${f} 楼 MVU 更新命令失败`, e);
       }

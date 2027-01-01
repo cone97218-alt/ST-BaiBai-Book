@@ -1112,3 +1112,12 @@
 - **接入**（`mvuSync.ts`）：`normalizeUpdateBlock = wrapUpdateBlock`（卡引擎写回正文）；标准 MVU 路径 `parseMessage` 前先 `normalizeMvuCommand` 并在自动改写时记一条诊断日志；`applyMvuUpdateForFloor` / `writeCardEditable` / `restoreMvuCommandForFloor` 入口统一规范化。摘要（副 API）输出的 `mvu_update` 走同一套兜底。
 - **段号与楼号统一**：摘要材料 `[M{i}-P{p+1}]` 改为楼层下标（与界面 `#n` 一致，0 楼是开场白，不再 +1）；纠正模式系统提示新增【目标楼层】块，写明「第 N 楼（界面 #N），不要自己估算楼号」；`knowledge.ts` 补充 `[Mn-Pm]` 含义（n=楼层号、m=楼内第 m 个非空行，只用于核查记录，不写进最终 JSON，不当成楼层号）。
 - **测试**：新增 `mvuCommand.test.ts`（9 例）；`mvuSync.test.ts` 新增 1 例（裸 JSON 补丁经纠正入口自动补 `<JSONPatch>`）；`engine.test.ts` 段号期望改为 0 起。全量 24 文件 348 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.39；已 commit 并 push 到 `main`。
+
+---
+
+## 89. 变量命令逐条生效核对（诊断）+ MVU 接口盘点（2027-01-01）
+
+- **背景**：用户反馈同一轮里 `replace`（时间）生效、`delta`（金币 +6）没生效。MVU 的 `delta` 映射为 `add` 命令，要求路径在本轮之前已存在且当前值为数字（或 `[数值, 描述]`、日期字符串），否则逐条静默跳过；`replace`/`insert` 不要求旧值。
+- **新增诊断**（`mvuCommand.ts` → `mvuSync.ts`）：`extractPatchOps(cmd)` 解析 `<JSONPatch>` 操作列表；`checkPatchOpsApplied(beforeStat, afterStat, ops)` 在 `mvu.parseMessage` 之后逐条核对是否真的落到 stat_data 上（replace 值一致、delta 数值按期望变化、insert 后存在、remove 后不存在），没生效的记一条 `mvu` 级 warn 诊断日志并 `console.warn`，写明 op / path / 原因（路径不存在、当前值不是数字、数值没有按 delta 变化、替换值不一致等）。
+- **MVU 接口盘点**：接管只用到 `Mvu.getMvuData` / `replaceMvuData` / `parseMessage` 三个公开接口，已覆盖「按楼取数据 → 解析命令 → 写回」全链路，不需要也不应引入 MVU 的额外模型解析（`invokeExtraModelWithStrategy` 等）；命令本身的支持范围由 MVU 版本决定。
+- 测试：`mvuCommand.test.ts` 新增 3 例（replace/delta 生效不报、delta 未变化/路径不存在/replace 不一致能报、extractPatchOps 解析）。全量 24 文件 351 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.40；已 commit 并 push 到 `main`。

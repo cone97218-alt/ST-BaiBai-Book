@@ -209,3 +209,113 @@ export function wrapUpdateBlock(raw: string): string {
   const inner = normalizeMvuCommand(raw);
   return inner ? `<UpdateVariable>\n${inner}\n</UpdateVariable>` : '';
 }
+
+/* ============ 命令应用结果核对(诊断用) ============ */
+
+export interface PatchOpCheck {
+  op: string;
+  path: string;
+  reason: string;
+}
+
+function decodePointer(path: string): string[] {
+  if (!path) return [];
+  return path
+    .replace(/^\//, '')
+    .split('/')
+    .map(s => s.replace(/~1/g, '/').replace(/~0/g, '~'));
+}
+
+function getAtPointer(root: unknown, path: string): { exists: boolean; value: unknown } {
+  const segs = decodePointer(path);
+  let cur: unknown = root;
+  for (const seg of segs) {
+    if (Array.isArray(cur)) {
+      const idx = Number(seg);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) return { exists: false, value: undefined };
+      cur = cur[idx];
+    } else if (cur && typeof cur === 'object') {
+      const obj = cur as Record<string, unknown>;
+      if (!Object.prototype.hasOwnProperty.call(obj, seg)) return { exists: false, value: undefined };
+      cur = obj[seg];
+    } else {
+      return { exists: false, value: undefined };
+    }
+  }
+  return { exists: true, value: cur };
+}
+
+function unwrapNum(v: unknown): number | null {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (Array.isArray(v) && typeof v[0] === 'number' && Number.isFinite(v[0])) return v[0];
+  return null;
+}
+
+function jsonEq(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => jsonEq(x, b[i]));
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    const ao = a as Record<string, unknown>;
+    const bo = b as Record<string, unknown>;
+    const ak = Object.keys(ao);
+    const bk = Object.keys(bo);
+    return ak.length === bk.length && ak.every(k => Object.prototype.hasOwnProperty.call(bo, k) && jsonEq(ao[k], bo[k]));
+  }
+  return false;
+}
+
+/** 从命令文本里取出所有 <JSONPatch> 块的操作列表;没有返回 null */
+export function extractPatchOps(cmd: string): Record<string, unknown>[] | null {
+  const blocks = [...String(cmd ?? '').matchAll(/<json_?patch\b[^>]*>([\s\S]*?)<\/json_?patch\s*>/gi)];
+  if (!blocks.length) return null;
+  const out: Record<string, unknown>[] = [];
+  for (const b of blocks) {
+    const ops = parsePatchJson(b[1]);
+    if (ops) out.push(...(ops as Record<string, unknown>[]));
+  }
+  return out.length ? out : null;
+}
+
+/**
+ * 逐条核对 JSONPatch 操作是否真的反映到 stat_data 上。
+ * MVU 对无效操作(路径不存在、delta 作用在非数字上等)是逐条静默跳过的,返回没生效的项供诊断日志记录。
+ */
+export function checkPatchOpsApplied(
+  beforeStat: Record<string, unknown>,
+  afterStat: Record<string, unknown>,
+  ops: unknown[],
+): PatchOpCheck[] {
+  const bad: PatchOpCheck[] = [];
+  for (const raw of ops) {
+    if (!isPatchOp(raw)) continue;
+    const o = raw as Record<string, unknown>;
+    const op = String(o.op).toLowerCase();
+    const path = typeof o.path === 'string' ? o.path : typeof o.to === 'string' ? o.to : '';
+    const before = getAtPointer(beforeStat, path);
+    const after = getAtPointer(afterStat, path);
+    if (op === 'replace') {
+      if (!after.exists) bad.push({ op, path, reason: '替换后路径仍不存在' });
+      else if (!jsonEq(after.value, o.value)) bad.push({ op, path, reason: '替换后的值与命令不一致' });
+    } else if (op === 'delta') {
+      if (!before.exists) {
+        bad.push({ op, path, reason: '路径在本轮之前不存在(MVU 的 delta 要求路径已存在)' });
+      } else {
+        const b = unwrapNum(before.value);
+        const a = unwrapNum(after.value);
+        const d = Number(o.value);
+        if (b === null) {
+          // 日期字符串 delta:前后都是字符串且已变化,视为生效
+          const dateChanged = typeof before.value === 'string' && typeof after.value === 'string' && before.value !== after.value;
+          if (!dateChanged) bad.push({ op, path, reason: '当前值不是数字(MVU 的 delta 无法作用)' });
+        } else if (a === null || Math.abs(a - b - d) > 1e-6) {
+          bad.push({ op, path, reason: `数值没有按 delta 变化(前 ${b}，后 ${a}，期望 +${d})` });
+        }
+      }
+    } else if (op === 'insert' || op === 'add') {
+      if (!after.exists) bad.push({ op, path, reason: '插入后路径仍不存在' });
+    } else if (op === 'remove') {
+      if (after.exists) bad.push({ op, path, reason: '删除后路径仍存在' });
+    }
+  }
+  return bad;
+}
