@@ -613,9 +613,9 @@ function recordWrite(info: MvuWriteInfo): void {
         try {
           for (const f of floors) count += getFloorVarChanges(f).result?.summary.total ?? 0;
         } catch { /* 读不到 stat_data 就不显示处数 */ }
-        const title = floors.length > 1 ? `变量变化（第 ${floors.join('、')} 楼）` : `第 ${floors[0]} 楼变量变化`;
+        const title = floors.length > 1 ? `第 ${floors.join('、')} 楼变量变化` : `第 ${floors[0]} 楼变量变化`;
         toastUpdate(
-          `MVU 变量已更新 · 第 ${floors.join('、')} 楼${count ? `（${count} 处变化）` : ''}${info.mode === 'card' ? '（写回正文）' : ''}`,
+          `MVU 变量已更新 · 第 ${floors.join('、')} 楼${count ? ` · ${count} 处变化` : ''}${info.mode === 'card' ? ' · 写回正文' : ''}`,
           'success',
           () => openVarDiff(floors, title),
         );

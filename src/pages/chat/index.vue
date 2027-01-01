@@ -1398,13 +1398,13 @@ watch(
       <div class="bbs-modal bbs-sent-modal" role="dialog" aria-modal="true" aria-label="上一轮发送给 AI 的全文">
         <header class="bbs-modal-head">
           <span class="bbs-modal-title">上一轮发送给 AI 的全文</span>
-          <button class="bbs-item-act" type="button" title="关闭" @click="sentOpen = false"><Icon name="close" /></button>
+          <button class="bbs-sent-close" type="button" title="关闭" @click="sentOpen = false"><Icon name="close" /></button>
         </header>
         <template v-if="lastSent">
           <p class="bbs-modal-hint">{{ sentSummary }}</p>
           <div class="bbs-sent-actions">
-            <button class="bbs-mini-btn" type="button" @click="sentSetAll(false)">全部展开内容</button>
-            <button class="bbs-mini-btn" type="button" @click="sentSetAll(true)">全部收起内容</button>
+            <button class="bbs-mini-btn" type="button" title="展开所有模块的内容" @click="sentSetAll(false)"><Icon name="chevron" class="bbs-fold-ic is-open" />展开</button>
+            <button class="bbs-mini-btn" type="button" title="收起所有模块的内容" @click="sentSetAll(true)"><Icon name="chevron" class="bbs-fold-ic is-shut" />收起</button>
           </div>
           <div class="bbs-sent-body">
             <section v-for="(sec, i) in sentSections" :key="i" class="bbs-sent-mod">
@@ -1417,7 +1417,7 @@ watch(
                   :title="sentFolded[i] ? '展开内容' : '收起内容'"
                   @click.stop="toggleSentFold(i)"
                 >
-                  {{ sentFolded[i] ? '展开' : '收起' }}
+                  <Icon name="chevron" :class="['bbs-fold-ic', sentFolded[i] ? '' : 'is-open']" />
                 </button>
               </header>
               <pre v-show="!sentFolded[i]" class="bbs-sent-content">{{ sec.content }}</pre>
@@ -3077,7 +3077,7 @@ watch(
 }
 .bbs-sent-fold {
   flex: none;
-  padding: 2px 8px;
+  padding: 2px 6px;
   border: 1px solid var(--bbs-line);
   border-radius: 999px;
   background: transparent;
@@ -3086,6 +3086,8 @@ watch(
   font-size: 11px;
   line-height: 1.4;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
 }
 .bbs-sent-fold:hover {
   color: var(--bbs-accent);
@@ -3099,5 +3101,41 @@ watch(
   font-size: 12px;
   line-height: 1.55;
   color: var(--bbs-ink);
+}
+/* —— 查看器:精致的关闭按钮与折叠箭头 —— */
+.bbs-sent-close {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--bbs-line);
+  border-radius: 50%;
+  background: var(--bbs-surface);
+  color: var(--bbs-ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+.bbs-sent-close:hover {
+  border-color: var(--bbs-accent);
+  color: var(--bbs-accent);
+}
+.bbs-fold-ic {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  transition: transform 0.15s;
+}
+.bbs-fold-ic.is-open {
+  transform: rotate(180deg);
+}
+.bbs-fold-ic.is-shut {
+  transform: none;
+}
+.bbs-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 </style>

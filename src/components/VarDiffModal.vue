@@ -30,7 +30,7 @@ const diffs = computed<FloorVarDiff[]>(() => {
             <span class="bbs-vardiff-floor-sub">{{ d.baseFloor === null ? '对比：初始（此前没有变量数据）' : `对比第 ${d.baseFloor} 楼` }}</span>
           </header>
           <VarDiffList v-if="d.result" :result="d.result" />
-          <p v-else class="bbs-vd-empty">这一楼没有 MVU 变量数据（可能还没初始化 stat_data，或该楼未启用 MVU）。</p>
+          <p v-else class="bbs-vd-empty">这一楼没有 MVU 变量数据,可能还没初始化。</p>
         </section>
       </div>
     </div>

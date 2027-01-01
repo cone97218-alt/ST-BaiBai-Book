@@ -40,7 +40,7 @@ function toggleVarDiff(): void {
 }
 const varDiffLabel = computed(() => {
   if (varDiffOpen.value) return '收起变量变化';
-  if (varDiff.value?.result) return `变量变化（${varDiff.value.result.summary.total} 处）`;
+  if (varDiff.value?.result) return `变量变化 · ${varDiff.value.result.summary.total} 处`;
   return '变量变化';
 });
 </script>
@@ -85,7 +85,7 @@ const varDiffLabel = computed(() => {
           </button>
           <div v-if="varDiffOpen" class="bbs-leaf-vardiff">
             <VarDiffList v-if="varDiff && varDiff.result" :result="varDiff.result" />
-            <p v-else class="bbs-vd-empty">这一楼没有 MVU 变量数据（可能还没初始化 stat_data，或该楼未启用 MVU）。</p>
+            <p v-else class="bbs-vd-empty">这一楼没有 MVU 变量数据,可能还没初始化。</p>
           </div>
         </template>
         <!-- 展开开关:卡片底部整条,标注「展开/收起下层 N 条」;展开态翻转文案 + 卡片描边点亮 -->

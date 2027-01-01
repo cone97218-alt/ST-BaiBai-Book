@@ -116,7 +116,7 @@ export function toastUpdate(message: string, type: ToastType = 'info', onClick?:
 
     const el = document.createElement('div');
     el.className = `bbs-upd-toast bbs-upd-toast-${type}${onClick ? ' is-clickable' : ''}`;
-    el.title = onClick ? `${String(message ?? '')}（点击查看变量变化）` : String(message ?? '');
+    el.title = onClick ? `${String(message ?? '')} · 点击查看变量变化` : String(message ?? '');
 
     const dot = document.createElement('span');
     dot.className = 'bbs-upd-toast-dot';

@@ -6,9 +6,9 @@
 import { reactive } from 'vue';
 import { mainApiAvailable, requestCompletion, requestViaMainApi, type ChatMsg } from '@/api/client';
 import { addWorldbookLog, apiSettings, currentCharKey, currentCharMvuRule, getChannelForTask, markWorldbookLogUndoneByBackup, setCurrentCharMvuRule } from '@/api/settings';
-import { prevAiFloor } from '@/memory/engine';
+import { prevAiFloor, renderWorldInfoText } from '@/memory/engine';
 import { refreshInjection } from '@/memory/inject';
-import { applyMvuUpdateForFloor, collectMvuRulesText, restoreMvuCommandForFloor } from '@/memory/mvuSync';
+import { applyMvuUpdateForFloor, collectMvuRulesText, expandMvuMacros, restoreMvuCommandForFloor } from '@/memory/mvuSync';
 import { memory, replaceVarsTemplate } from '@/memory/store';
 import type { JsonValue } from '@/memory/types';
 import { getContext } from '@/st/context';
@@ -1129,7 +1129,9 @@ export async function buildAttachmentText(keys: string[] | undefined): Promise<s
   if (keys.includes('mvuRule')) {
     const manual = currentCharMvuRule().trim();
     const auto = manual ? '' : (await collectMvuRulesText().catch(() => '')).trim();
-    const text = manual || auto;
+    const raw = (manual || auto).trim();
+    // 与摘要/纠正同款:规则先展 {{宏}} 再执行提示词模板的 EJS,发给模型的是成品而非 <% %> 代码
+    const text = raw ? await renderWorldInfoText(expandMvuMacros(raw)) : '';
     blocks.push(`【附加内容：MVU 变量规则（完整）】\n${text || '(当前没有可用的 MVU 变量规则)'}`);
   }
   if (keys.includes('varTemplates')) {

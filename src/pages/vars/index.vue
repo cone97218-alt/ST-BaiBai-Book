@@ -87,7 +87,7 @@ const lastWriteFloorList = computed(() => {
 function openLastWriteDiff(): void {
   const list = lastWriteFloorList.value;
   if (!list.length) return;
-  openVarDiff(list, list.length > 1 ? `变量变化（第 ${list.join('、')} 楼）` : `第 ${list[0]} 楼变量变化`);
+  openVarDiff(list, list.length > 1 ? `第 ${list.join('、')} 楼变量变化` : `第 ${list[0]} 楼变量变化`);
 }
 const lastWriteText = computed(() => (lastWrite.value?.updates ?? []).map(u => `第 ${u.floor} 楼\n${u.text}`).join('\n\n'));
 
@@ -154,9 +154,9 @@ async function regenMissingCommand(floor: number): Promise<void> {
 }
 /** 当前检测到的变量引擎(变量页提示用;每次渲染现算) */
 function engineHint(): string {
-  if (isCardEngineAvailable()) return `当前引擎:角色卡自带变量引擎${cardEngineLabel() ? '（' + cardEngineLabel() + '）' : ''}`;
-  if (isMvuBridgeAvailable()) return '当前引擎:标准 MVU（window.Mvu）';
-  return '当前引擎:未检测到（标准 MVU 或已适配的角色卡引擎）';
+  if (isCardEngineAvailable()) return `当前引擎:角色卡自带变量引擎${cardEngineLabel() ? ' · ' + cardEngineLabel() : ''}`;
+  if (isMvuBridgeAvailable()) return '当前引擎:标准 MVU';
+  return '当前引擎:未检测到';
 }
 async function copyMvuDiag(): Promise<void> {
   try {
@@ -597,7 +597,7 @@ function applyImport() {
           <p class="bbs-modal-hint">{{ lastWriteFloors || '无改动楼层' }} · {{ lastWriteTime }} · {{ lastWrite.mode === 'card' ? '写回正文变量块' : '写入 MVU 变量' }}</p>
           <div v-if="lastWriteFloorList.length || lastWrite.reason" class="bbs-mvu-lastwrite-actions">
             <button v-if="lastWriteFloorList.length" class="bbs-mini-btn" type="button" title="查看这一轮变量从什么变成了什么" @click="openLastWriteDiff">查看变化</button>
-            <button v-if="lastWrite.reason" class="bbs-mini-btn" type="button" :disabled="reWriting" title="把已有楼层的变量命令重放写回一遍(不消耗额度)" @click="reprocessWriteback">重新处理</button>
+            <button v-if="lastWrite.reason" class="bbs-mini-btn" type="button" :disabled="reWriting" title="重放已存命令,不消耗额度" @click="reprocessWriteback">重新处理</button>
           </div>
           <pre v-if="lastWriteText" class="bbs-json-view bbs-mvu-preview-body bbs-mvu-lastwrite-body">{{ lastWriteText }}</pre>
           <p v-else class="bbs-modal-hint">上次没有产生变量更新。</p>
@@ -610,10 +610,10 @@ function applyImport() {
       </div>
 
       <Collapsible title="重新处理" :open="false">
-        <p class="bbs-modal-hint">有的楼变量没更新成功、事后才发现?这里统一补救。先扫描每一楼的摘要与变量命令,再按情况处理。</p>
+        <p class="bbs-modal-hint">扫描各楼的摘要与变量命令,统一补救漏更新的楼层。</p>
         <div class="bbs-mvu-actions">
           <button class="bbs-btn bbs-btn-sm" type="button" :disabled="reScanning" @click="runReprocessScan">
-            {{ reScan ? '重新扫描' : '扫描各楼状态' }}
+            {{ reScan ? '重新扫描' : '扫描' }}
           </button>
         </div>
         <template v-if="reScan">
@@ -622,20 +622,20 @@ function applyImport() {
               <span class="bbs-repair-label">有变量命令</span>
               <span class="bbs-repair-count" :class="{ ok: reScan.commandFloors.length }">{{ reScan.commandFloors.length }} 楼</span>
             </div>
-            <p class="bbs-modal-hint">{{ fmtFloors(reScan.commandFloors) || '没有存有变量命令的楼层' }}。</p>
+            <p class="bbs-modal-hint">{{ fmtFloors(reScan.commandFloors) || '没有存有变量命令的楼层' }}</p>
             <div v-if="reScan.commandFloors.length" class="bbs-mvu-actions">
-              <button class="bbs-btn bbs-btn-primary bbs-btn-sm" type="button" :disabled="reWriting" :title="`把已有命令从第 ${reScan.commandFloors[0]} 楼起重放一遍;幂等,只写有差异的楼层`" @click="reprocessWriteback">
-                {{ reWriting ? '写回中…' : '重新写回变量（不耗额度）' }}
+              <button class="bbs-btn bbs-btn-primary bbs-btn-sm" type="button" :disabled="reWriting" title="重放已存命令,不消耗额度,只写有差异的楼层" @click="reprocessWriteback">
+                {{ reWriting ? '写回中…' : '重新写回变量' }}
               </button>
             </div>
-            <p class="bbs-modal-hint">救两类失败:当时写回被整体跳过(没检测到引擎/接口缺失)、命令包装不规范。单条操作被 MVU 拒绝(如 delta 时路径不存在)重放救不了,看诊断日志定位后用小铅笔手改或重摘。</p>
+            <p class="bbs-modal-hint">重放已存命令,只写有差异的楼层。</p>
           </div>
           <div v-if="reScan.missingCommand.length" class="bbs-repair-row">
             <div class="bbs-repair-head">
               <span class="bbs-repair-label">缺变量命令</span>
               <span class="bbs-repair-count warn">{{ reScan.missingCommand.length }} 楼</span>
             </div>
-            <p class="bbs-modal-hint">{{ fmtFloors(reScan.missingCommand) }}:有摘要但当时没生成变量命令(接管没开或模型没输出),重放救不了,只能重摘重新生成。</p>
+            <p class="bbs-modal-hint">{{ fmtFloors(reScan.missingCommand) }}</p>
             <div class="bbs-repair-chips">
               <button
                 v-for="f in reScan.missingCommand.slice(0, 10)"
@@ -643,19 +643,20 @@ function applyImport() {
                 class="bbs-floor-chip"
                 type="button"
                 :disabled="reBusyFloor >= 0"
-                :title="`重摘第 ${f} 楼,重新生成摘要与变量命令(消耗一次副 API 额度)`"
+                :title="`重摘第 ${f} 楼,重新生成变量命令,消耗额度`"
                 @click="regenMissingCommand(f)"
               >{{ reBusyFloor === f ? '…' : '#' + f }}</button>
-              <span v-if="reScan.missingCommand.length > 10" class="bbs-modal-hint">其余 {{ reScan.missingCommand.length - 10 }} 楼请到摘要页逐楼处理</span>
+              <span v-if="reScan.missingCommand.length > 10" class="bbs-modal-hint">其余 {{ reScan.missingCommand.length - 10 }} 楼到摘要页逐楼处理</span>
             </div>
-            <p class="bbs-modal-hint">重摘会消耗一次副 API 额度;失败会保留原摘要。</p>
+            <p class="bbs-modal-hint">重摘消耗额度,失败保留原摘要。</p>
           </div>
           <div v-if="reScan.missingLeaf.length" class="bbs-repair-row">
             <div class="bbs-repair-head">
               <span class="bbs-repair-label">未摘要</span>
               <span class="bbs-repair-count warn">{{ reScan.missingLeaf.length }} 楼</span>
             </div>
-            <p class="bbs-modal-hint">{{ fmtFloors(reScan.missingLeaf) }}:这些楼还没有摘要,自然也没有变量。到摘要页用「批量补摘」或逐楼补摘补齐(消耗 API 额度)。</p>
+            <p class="bbs-modal-hint">{{ fmtFloors(reScan.missingLeaf) }}</p>
+            <p class="bbs-modal-hint">还没有摘要,到摘要页补摘。</p>
           </div>
           <p v-if="!reScan.totalAi" class="bbs-modal-hint">当前聊天还没有 AI 楼。</p>
         </template>
@@ -676,7 +677,7 @@ function applyImport() {
           <span class="bbs-var-sub">每次变量更新弹窗提示</span>
           <input v-model="mvuNotifyOn" type="checkbox" class="bbs-checkbox" @change="onMvuNotifyToggle" />
         </label>
-        <p class="bbs-modal-hint">开启后每次变量更新(无论成功还是失败)都会在页面左上角弹出一个小提示,可点 × 关闭;全局生效,不分角色。</p>
+        <p class="bbs-modal-hint">开启后每次变量更新都会在页面左上角弹出小提示,可点 × 关闭,全局生效。</p>
       </Collapsible>
 
       <Collapsible :title="'MVU 变量规则 · ' + (mvuRuleSaved ? '已手动填写' : '自动读取世界书')" :open="false">
@@ -705,7 +706,7 @@ function applyImport() {
         </p>
         <div v-if="mvuPreviewLoading" class="bbs-modal-hint">读取中…</div>
         <template v-else-if="mvuPreview">
-          <p v-if="mvuPreview.cardEngine" class="bbs-modal-hint">检测到角色卡自带变量引擎{{ mvuPreview.cardEngineLabel ? '（' + mvuPreview.cardEngineLabel + '）' : '' }}:接管会把副 API 生成的 &lt;UpdateVariable&gt; 块写回该楼正文,由卡脚本自己结算变量并刷新状态栏。</p>
+          <p v-if="mvuPreview.cardEngine" class="bbs-modal-hint">检测到角色卡自带变量引擎{{ mvuPreview.cardEngineLabel ? ' · ' + mvuPreview.cardEngineLabel : '' }}:接管会把副 API 生成的 &lt;UpdateVariable&gt; 块写回该楼正文,由卡脚本自己结算变量并刷新状态栏。</p>
           <template v-else>
             <p v-if="!mvuPreview.mvuAvailable" class="bbs-modal-hint">未检测到 window.Mvu,也没检测到角色卡自带变量引擎:接管暂时用不了,请确认 MVU 或卡脚本已启用。</p>
             <p v-if="!mvuPreview.mvuAvailable" class="bbs-modal-hint">检测明细:window.Mvu {{ mvuPreview.mvuDiag.self ? '有' : '无' }} / parent {{ mvuPreview.mvuDiag.parent ? '有' : '无' }} / top {{ mvuPreview.mvuDiag.top ? '有' : '无' }} / 酒馆助手变量接口 {{ mvuPreview.mvuDiag.tavernHelper ? '有' : '无' }}</p>

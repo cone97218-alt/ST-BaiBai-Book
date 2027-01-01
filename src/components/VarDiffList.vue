@@ -34,7 +34,7 @@ function toggleGroup(name: string): void {
 
 /** 单行短展示:长文本/对象折叠成摘要,完整内容点行展开 */
 function fmtShort(v: unknown): string {
-  if (v === undefined) return '（无）';
+  if (v === undefined) return '无';
   if (v === null) return 'null';
   if (typeof v === 'string') {
     const t = v.replace(/\s+/g, ' ').trim();
@@ -49,7 +49,7 @@ function fmtShort(v: unknown): string {
 
 /** 展开后的完整展示 */
 function fmtFull(v: unknown): string {
-  if (v === undefined) return '（无）';
+  if (v === undefined) return '无';
   if (v === null) return 'null';
   if (typeof v === 'string') return v;
   if (isValueWithDesc(v)) return `${JSON.stringify((v as unknown[])[0])}\n描述: ${(v as unknown[])[1]}`;
