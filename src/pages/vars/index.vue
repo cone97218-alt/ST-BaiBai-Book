@@ -24,6 +24,7 @@ import {
 } from '@/api/settings';
 import { cardEngineLabel, collectMvuUpdateEntries, describeMvuBridge, detectMvuStorage, expandMvuMacros, getLastMvuWrite, isCardEngineAvailable, isMvuBridgeAvailable, readCurrentMvuEditable, readLatestMvuStatData, subscribeMvuWrite, writeCurrentMvuEditable, type MvuWriteInfo } from '@/memory/mvuSync';
 import { formatDiagLog } from '@/core/diag';
+import { openVarDiff } from '@/state/ui';
 import { buildMvuRulesSection, buildMvuStateBlock, MVU_FIELD_TMPL } from '@/memory/promptModules';
 import { mergeTemplates, setVarsRoot } from '@/memory/apply';
 import { refreshInjection } from '@/memory/inject';
@@ -75,6 +76,18 @@ const lastWriteFloors = computed(() => {
   const list = w.floors.length ? w.floors : w.updates.map(u => u.floor);
   return list.length ? list.join('、') + ' 楼' : '';
 });
+/** 上次写回涉及的楼层(去重、升序),用于「查看变化」 */
+const lastWriteFloorList = computed(() => {
+  const w = lastWrite.value;
+  if (!w) return [] as number[];
+  const list = w.floors.length ? w.floors : w.updates.map(u => u.floor);
+  return [...new Set(list.filter(f => Number.isFinite(f) && f >= 0))].sort((a, b) => a - b);
+});
+function openLastWriteDiff(): void {
+  const list = lastWriteFloorList.value;
+  if (!list.length) return;
+  openVarDiff(list, list.length > 1 ? `变量变化（第 ${list.join('、')} 楼）` : `第 ${list[0]} 楼变量变化`);
+}
 const lastWriteText = computed(() => (lastWrite.value?.updates ?? []).map(u => `第 ${u.floor} 楼\n${u.text}`).join('\n\n'));
 /** 当前检测到的变量引擎(变量页提示用;每次渲染现算) */
 function engineHint(): string {
@@ -519,6 +532,9 @@ function applyImport() {
         </div>
         <template v-if="lastWrite">
           <p class="bbs-modal-hint">{{ lastWriteFloors || '无改动楼层' }} · {{ lastWriteTime }} · {{ lastWrite.mode === 'card' ? '写回正文变量块' : '写入 MVU 变量' }}</p>
+          <div v-if="lastWriteFloorList.length" class="bbs-mvu-lastwrite-actions">
+            <button class="bbs-mini-btn" type="button" title="查看这一轮变量从什么变成了什么" @click="openLastWriteDiff">查看变化</button>
+          </div>
           <pre v-if="lastWriteText" class="bbs-json-view bbs-mvu-preview-body bbs-mvu-lastwrite-body">{{ lastWriteText }}</pre>
           <p v-else class="bbs-modal-hint">上次没有产生变量更新。</p>
           <p v-if="lastWrite.reason" class="bbs-modal-hint">未写回原因:{{ lastWrite.reason }}</p>
@@ -908,6 +924,11 @@ function applyImport() {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+.bbs-mvu-lastwrite-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin: 2px 0 4px;
 }
 .bbs-mvu-lastwrite-status {
   font-size: 0.82em;

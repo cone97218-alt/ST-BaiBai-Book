@@ -1121,3 +1121,17 @@
 - **新增诊断**（`mvuCommand.ts` → `mvuSync.ts`）：`extractPatchOps(cmd)` 解析 `<JSONPatch>` 操作列表；`checkPatchOpsApplied(beforeStat, afterStat, ops)` 在 `mvu.parseMessage` 之后逐条核对是否真的落到 stat_data 上（replace 值一致、delta 数值按期望变化、insert 后存在、remove 后不存在），没生效的记一条 `mvu` 级 warn 诊断日志并 `console.warn`，写明 op / path / 原因（路径不存在、当前值不是数字、数值没有按 delta 变化、替换值不一致等）。
 - **MVU 接口盘点**：接管只用到 `Mvu.getMvuData` / `replaceMvuData` / `parseMessage` 三个公开接口，已覆盖「按楼取数据 → 解析命令 → 写回」全链路，不需要也不应引入 MVU 的额外模型解析（`invokeExtraModelWithStrategy` 等）；命令本身的支持范围由 MVU 版本决定。
 - 测试：`mvuCommand.test.ts` 新增 3 例（replace/delta 生效不报、delta 未变化/路径不存在/replace 不一致能报、extractPatchOps 解析）。全量 24 文件 351 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.40；已 commit 并 push 到 `main`。
+
+---
+
+## 90. 变量变化明细（旧值 → 新值）三处入口（2027-01-01）
+
+- **新增 `src/memory/varDiff.ts`**：`diffStatData(before, after)` 递归对比两份 stat_data，输出叶子级变化 `{ path, group, kind: set|add|remove, before, after, delta?, note? }` + 汇总（total/added/removed/modified）与截断标记（最多 400 条）。
+  - 兼容：数字/字符串/布尔/null；MVU 的 `[值, 描述]` 只比第一项（描述变化不刷屏）；对象递归；对象数组优先按稳定关键字段（姓名/名称/人物/项目/标题/分类/name/id/title/key）匹配，没有关键字段按索引；原始值数组整组替换一条；类型互变按 set；数值变化给 `delta`。
+- **按楼取变化**（`mvuSync.ts`）：`readStatDataAtFloor(floor)`（标准 MVU 走 window.Mvu，卡引擎走酒馆助手消息变量）、`getFloorVarChanges(floor)` = diff(该楼之前最近一份有变量的楼, 本楼)，不落盘、按需实时计算。
+- **界面**（`components/VarDiffList.vue` + `components/VarDiffModal.vue` + `state/ui.ts` 的 `openVarDiff/closeVarDiff`，`App.vue` 全局挂载）：
+  - VarDiffList：顶部汇总芯片（修改/新增/删除/截断），按顶层分组（标题常驻、只折叠组内行），每行「路径 + 旧值 → 新值 + 徽标（+6 / 新增 / 删除）」；长文本/对象单行省略，点行展开完整旧值/新值（等宽 pre，可滚动、自动换行），窄屏两列改单列。
+  - **入口一**：变量页 → MVU 变量 →「上次写回」新增「查看变化」按钮（打开该次写回楼层的弹窗）。
+  - **入口二**：摘要页每楼叶子卡片新增「变量变化（N 处）」折叠区（点击才计算该楼 diff，不拖慢列表）；搜索平铺列表的叶子行也加了一个变量图标按钮打开弹窗。
+  - **入口三**：开启「每次变量更新弹窗提示」时，成功提示带「（N 处变化）」且可点击 → 直接打开变量变化弹窗（`toastUpdate` 新增可选 `onClick`，可点击样式）。
+- 测试：新增 `varDiff.test.ts`（6 例：数值/字符串、增删字段与原始数组、`[值,描述]`、关键字段数组匹配、索引数组删除、类型变化与空 diff）；`mvuSync.test.ts` 更新 toast 断言。全量 25 文件 357 用例通过；`vue-tsc` 仅既有报错；`vite build` 成功并同步 `dist`；版本 1.5.41；已 commit 并 push 到 `main`。

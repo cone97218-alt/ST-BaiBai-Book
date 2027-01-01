@@ -243,6 +243,12 @@
   opacity: 1;
   transform: translateX(0);
 }
+.bbs-upd-toast.is-clickable {
+  cursor: pointer;
+}
+.bbs-upd-toast.is-clickable:hover {
+  border-color: var(--bbs-accent);
+}
 .bbs-upd-toast-dot {
   flex: none;
   width: 6px;

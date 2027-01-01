@@ -185,3 +185,22 @@ export function cycleTheme() {
   const i = THEMES.findIndex(t => t.value === ui.theme);
   ui.theme = THEMES[(i + 1) % THEMES.length].value;
 }
+
+/* ============ 变量变化弹窗(全局共用:变量页「查看变化」/ 摘要页 / 更新通知) ============ */
+export const varDiffState = reactive({
+  open: false,
+  floors: [] as number[],
+  title: '',
+});
+
+/** 打开「变量变化」弹窗(按楼层查看 stat_data 前后对比) */
+export function openVarDiff(floors: number | number[], title = '变量变化'): void {
+  const list = (Array.isArray(floors) ? floors : [floors]).filter(f => typeof f === 'number' && Number.isFinite(f) && f >= 0);
+  if (!list.length) return;
+  varDiffState.floors = [...new Set(list)];
+  varDiffState.title = title;
+  varDiffState.open = true;
+}
+export function closeVarDiff(): void {
+  varDiffState.open = false;
+}

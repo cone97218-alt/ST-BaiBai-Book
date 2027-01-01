@@ -14,8 +14,10 @@
 import { engineActiveHere, currentCharName, isMvuMacroExpandHere, isMvuTakeoverHere, apiSettings } from '@/api/settings';
 import { diagError, diagInfo, diagWarn, registerDiagEnvProvider } from '@/core/diag';
 import { checkPatchOpsApplied, extractPatchOps, normalizeMvuCommand, wrapUpdateBlock } from './mvuCommand';
+import { diffStatData, type VarDiffResult } from './varDiff';
 import { getContext, setMessageText, type STMessage } from '@/st/context';
 import { toast, toastUpdate } from '@/st/toast';
+import { openVarDiff } from '@/state/ui';
 import { PLUGIN_VERSION } from '@/version';
 
 interface MvuOption {
@@ -485,6 +487,38 @@ export function readLatestMvuStatData(): Record<string, unknown> | null {
   return data && isPlainObject(data.stat_data) ? (data.stat_data as Record<string, unknown>) : null;
 }
 
+/* ============ 变量变化对比(按楼) ============ */
+
+export interface FloorVarDiff {
+  floor: number;
+  /** 对比基准楼(该楼之前最近一份带 stat_data 的楼);null = 没有更早的数据,按「初始为空」对比 */
+  baseFloor: number | null;
+  /** null = 该楼没有变量数据 */
+  result: VarDiffResult | null;
+}
+
+/** 读某楼的 stat_data(标准 MVU 走 window.Mvu,卡引擎走酒馆助手消息变量) */
+export function readStatDataAtFloor(floor: number): Record<string, unknown> | null {
+  const data = readMvuData({ type: 'message', message_id: floor });
+  return data && isPlainObject(data.stat_data) ? (data.stat_data as Record<string, unknown>) : null;
+}
+
+function findPrevStatDataFloor(floor: number): number {
+  for (let i = floor - 1; i >= 0; i--) {
+    if (readStatDataAtFloor(i)) return i;
+  }
+  return -1;
+}
+
+/** 第 floor 楼的变量变化:diff(上一份有变量的楼, 本楼) */
+export function getFloorVarChanges(floor: number): FloorVarDiff {
+  const after = readStatDataAtFloor(floor);
+  if (!after) return { floor, baseFloor: null, result: null };
+  const base = findPrevStatDataFloor(floor);
+  const before = base >= 0 ? readStatDataAtFloor(base) ?? {} : {};
+  return { floor, baseFloor: base >= 0 ? base : null, result: diffStatData(before, after) };
+}
+
 /* 聊天级 MVU 变量的初始基准(整局一份,重放时从它起按楼依次 apply) */
 const MVU_CHAT_BASE_KEY = 'baibai_mvu_base_chat';
 function readStoredChatBase(): Record<string, unknown> | null {
@@ -567,7 +601,17 @@ function recordWrite(info: MvuWriteInfo): void {
   if (apiSettings.mvuUpdateNotify === true) {
     try {
       if (info.status === 'updated') {
-        toastUpdate(`MVU 变量已更新 · 第 ${info.floors.join('、')} 楼${info.mode === 'card' ? '（写回正文）' : ''}`, 'success');
+        const floors = info.floors.slice();
+        let count = 0;
+        try {
+          for (const f of floors) count += getFloorVarChanges(f).result?.summary.total ?? 0;
+        } catch { /* 读不到 stat_data 就不显示处数 */ }
+        const title = floors.length > 1 ? `变量变化（第 ${floors.join('、')} 楼）` : `第 ${floors[0]} 楼变量变化`;
+        toastUpdate(
+          `MVU 变量已更新 · 第 ${floors.join('、')} 楼${count ? `（${count} 处变化）` : ''}${info.mode === 'card' ? '（写回正文）' : ''}`,
+          'success',
+          () => openVarDiff(floors, title),
+        );
       } else if (info.reason) {
         toastUpdate(`MVU 未写回 · ${info.reason}`, 'error');
       } else if (info.updates.length) {

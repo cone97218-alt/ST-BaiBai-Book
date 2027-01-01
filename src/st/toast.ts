@@ -105,7 +105,7 @@ function removeUpdToast(item: UpdToastItem): void {
  * 页面左上角的小提示(精致小巧、单行不换行、带关闭按钮)。
  * 用于「每次变量更新弹窗」:成功 / 失败都用它,内容过长时省略号截断(悬停可看全文)。
  */
-export function toastUpdate(message: string, type: ToastType = 'info'): void {
+export function toastUpdate(message: string, type: ToastType = 'info', onClick?: () => void): void {
   try {
     const host = findUpdToastHost();
     if (!host) {
@@ -115,8 +115,8 @@ export function toastUpdate(message: string, type: ToastType = 'info'): void {
     while (updActive.length >= MAX_UPD_TOASTS) removeUpdToast(updActive[0]);
 
     const el = document.createElement('div');
-    el.className = `bbs-upd-toast bbs-upd-toast-${type}`;
-    el.title = String(message ?? '');
+    el.className = `bbs-upd-toast bbs-upd-toast-${type}${onClick ? ' is-clickable' : ''}`;
+    el.title = onClick ? `${String(message ?? '')}（点击查看变量变化）` : String(message ?? '');
 
     const dot = document.createElement('span');
     dot.className = 'bbs-upd-toast-dot';
@@ -135,6 +135,16 @@ export function toastUpdate(message: string, type: ToastType = 'info'): void {
       e.stopPropagation();
       removeUpdToast(item);
     });
+    if (onClick) {
+      el.addEventListener('click', () => {
+        try {
+          onClick();
+        } catch {
+          /* ignore */
+        }
+        removeUpdToast(item);
+      });
+    }
 
     el.appendChild(dot);
     el.appendChild(text);

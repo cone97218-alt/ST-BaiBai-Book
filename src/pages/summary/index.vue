@@ -12,6 +12,7 @@ import { derivedMeta, memory, recomputeDerived } from '@/memory/store';
 import type { SceneFocus } from '@/memory/types';
 import { getContext } from '@/st/context';
 import { toast } from '@/st/toast';
+import { openVarDiff } from '@/state/ui';
 import { computed, nextTick, onMounted, onUnmounted, provide, ref } from 'vue';
 import SummaryNode from './SummaryNode.vue';
 import { SUMMARY_CTX, type SummaryRow } from './ctx';
@@ -1217,6 +1218,15 @@ provide(SUMMARY_CTX, {
             <!-- 操作键:编辑对任何命中行开放(结构安全;叶子改完向量自动重 embed,总结不进向量库);
                  删除仅根行(删深层会级联删祖先总结链);选择模式无操作 -->
             <span v-if="!selectMode" class="bbs-summary-acts">
+              <button
+                v-if="r.kind === 'leaf' && typeof r.msgIndex === 'number'"
+                class="bbs-summary-act"
+                type="button"
+                title="查看这一楼的变量变化"
+                @click.stop="openVarDiff(r.msgIndex, `第 ${r.msgIndex} 楼变量变化`)"
+              >
+                <Icon name="vars" />
+              </button>
               <button
                 class="bbs-summary-act"
                 type="button"

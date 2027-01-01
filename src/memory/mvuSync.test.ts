@@ -565,7 +565,7 @@ describe('变量更新弹窗提示(apiSettings.mvuUpdateNotify)', () => {
     try {
       chat[1] = msg(false, leafWithUpdate('add a 2'));
       await recomputeMvuFrom(1);
-      expect(spy).toHaveBeenCalledWith(expect.stringContaining('MVU 变量已更新'), 'success');
+      expect(spy).toHaveBeenCalledWith(expect.stringContaining('MVU 变量已更新'), 'success', expect.any(Function));
 
       // 失败(无 window.Mvu 且非适配卡)→ error,带原因
       (globalThis as unknown as { window: Record<string, unknown> }).window = { TavernHelper: fakeTh };

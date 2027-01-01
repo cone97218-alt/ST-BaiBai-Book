@@ -5,8 +5,10 @@
  * 高度过渡与 Collapsible.vue / 悬念簿同款——内容常驻 DOM,不脱流,故无闪烁。
  */
 import Icon from '@/components/Icon.vue';
-import { computed, inject } from 'vue';
+import VarDiffList from '@/components/VarDiffList.vue';
+import { computed, inject, ref } from 'vue';
 import type { ViewNode } from '@/memory/inject';
+import { getFloorVarChanges, type FloorVarDiff } from '@/memory/mvuSync';
 import { SUMMARY_CTX, type SummaryCtx } from './ctx';
 
 const props = defineProps<{ node: ViewNode; depth: number }>();
@@ -24,6 +26,23 @@ const children = computed<ViewNode[]>(() => {
 const expandable = computed(() => children.value.length > 0);
 const isExpanded = computed(() => ctx.expanded.value.has(props.node.id));
 const isChild = computed(() => props.depth > 0);
+
+/* —— 叶子卡片内嵌「变量变化」:按需计算该楼 stat_data 与上一份的前后对比 —— */
+const canShowVarDiff = computed(() => row.value.kind === 'leaf' && typeof row.value.msgIndex === 'number' && (row.value.msgIndex ?? -1) >= 0);
+const varDiffOpen = ref(false);
+const varDiff = ref<FloorVarDiff | null>(null);
+function toggleVarDiff(): void {
+  if (!canShowVarDiff.value) return;
+  if (!varDiffOpen.value) {
+    varDiff.value = getFloorVarChanges(row.value.msgIndex as number);
+  }
+  varDiffOpen.value = !varDiffOpen.value;
+}
+const varDiffLabel = computed(() => {
+  if (varDiffOpen.value) return '收起变量变化';
+  if (varDiff.value?.result) return `变量变化（${varDiff.value.result.summary.total} 处）`;
+  return '变量变化';
+});
 </script>
 
 <template>
@@ -57,6 +76,18 @@ const isChild = computed(() => props.depth > 0);
           </span>
         </header>
         <p class="bbs-summary-text">{{ row.text }}</p>
+        <!-- 叶子卡片:变量变化折叠区(点击才读该楼 stat_data 做 diff,不拖慢列表渲染) -->
+        <template v-if="canShowVarDiff">
+          <button class="bbs-expand-bar bbs-vardiff-toggle" type="button" :aria-expanded="varDiffOpen" @click="toggleVarDiff">
+            <Icon name="vars" class="bbs-vardiff-toggle-icon" />
+            {{ varDiffLabel }}
+            <Icon name="chevron" class="bbs-expand-caret" :class="{ 'is-collapsed': !varDiffOpen }" />
+          </button>
+          <div v-if="varDiffOpen" class="bbs-leaf-vardiff">
+            <VarDiffList v-if="varDiff && varDiff.result" :result="varDiff.result" />
+            <p v-else class="bbs-vd-empty">这一楼没有 MVU 变量数据（可能还没初始化 stat_data，或该楼未启用 MVU）。</p>
+          </div>
+        </template>
         <!-- 展开开关:卡片底部整条,标注「展开/收起下层 N 条」;展开态翻转文案 + 卡片描边点亮 -->
         <button
           v-if="expandable"
@@ -131,5 +162,21 @@ const isChild = computed(() => props.depth > 0);
   .bbs-node-children-body {
     transition: none;
   }
+}
+
+/* —— 叶子卡片内嵌「变量变化」 —— */
+.bbs-vardiff-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.bbs-vardiff-toggle-icon {
+  font-size: 12px;
+  flex: none;
+}
+.bbs-leaf-vardiff {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--bbs-line);
 }
 </style>
