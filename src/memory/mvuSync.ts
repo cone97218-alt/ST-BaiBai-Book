@@ -472,6 +472,13 @@ export function readMvuStatDataBeforeFloor(floor: number): Record<string, unknow
   return data && isPlainObject(data.stat_data) ? (data.stat_data as Record<string, unknown>) : null;
 }
 
+/** 读取某楼叶子里的变量命令(扫描/重新处理用;无叶子或无命令返回空串) */
+export function mvuLeafCommandAt(floor: number): string {
+  const ctx = getContext();
+  const chat = (ctx?.chat ?? []) as unknown as Array<Record<string, unknown>>;
+  return leafMvuUpdate(chat, floor);
+}
+
 /** 当前聊天的 MVU 变量存在哪:消息级 / 聊天级 / 没读到(预览提示用) */
 export function detectMvuStorage(): 'message' | 'chat' | 'none' {
   const data = findMvuDataAtOrBefore(Number.MAX_SAFE_INTEGER);

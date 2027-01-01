@@ -22,7 +22,8 @@ import {
   setImmediateSummaryHere,
   setMvuTakeoverHere,
 } from '@/api/settings';
-import { cardEngineLabel, collectMvuUpdateEntries, describeMvuBridge, detectMvuStorage, expandMvuMacros, getLastMvuWrite, isCardEngineAvailable, isMvuBridgeAvailable, readCurrentMvuEditable, readLatestMvuStatData, subscribeMvuWrite, writeCurrentMvuEditable, type MvuWriteInfo } from '@/memory/mvuSync';
+import { cardEngineLabel, collectMvuUpdateEntries, describeMvuBridge, detectMvuStorage, expandMvuMacros, getLastMvuWrite, isCardEngineAvailable, isMvuBridgeAvailable, readCurrentMvuEditable, readLatestMvuStatData, recomputeMvuFrom, subscribeMvuWrite, writeCurrentMvuEditable, type MvuWriteInfo } from '@/memory/mvuSync';
+import { regenerateFloor, scanVarProcessing, type VarReprocessScan } from '@/memory/engine';
 import { formatDiagLog } from '@/core/diag';
 import { openVarDiff } from '@/state/ui';
 import { buildMvuRulesSection, buildMvuStateBlock, MVU_FIELD_TMPL } from '@/memory/promptModules';
@@ -89,6 +90,68 @@ function openLastWriteDiff(): void {
   openVarDiff(list, list.length > 1 ? `变量变化（第 ${list.join('、')} 楼）` : `第 ${list[0]} 楼变量变化`);
 }
 const lastWriteText = computed(() => (lastWrite.value?.updates ?? []).map(u => `第 ${u.floor} 楼\n${u.text}`).join('\n\n'));
+
+/* ============ 重新处理:扫描各楼状态 + 本地重放写回 + 单楼重摘 ============ */
+const reScan = ref<VarReprocessScan | null>(null);
+const reScanning = ref(false);
+const reWriting = ref(false);
+const reBusyFloor = ref(-1);
+
+function runReprocessScan(): void {
+  reScanning.value = true;
+  try {
+    reScan.value = scanVarProcessing();
+  } finally {
+    reScanning.value = false;
+  }
+}
+
+/** 楼层列表展示:超过 12 个折叠成「a、b、c… 等 N 楼」 */
+function fmtFloors(list: number[]): string {
+  if (!list.length) return '';
+  const shown = list.slice(0, 12).join('、');
+  return list.length > 12 ? `${shown} 等 ${list.length} 楼` : `${shown} 楼`;
+}
+
+/**
+ * 重新写回(不消耗额度):把已有楼层的变量命令从最早的命令楼起整体重放一遍。
+ * 幂等——只写「算出来和现在不一样」的楼层;救「当时被跳过/包装不规范」两类失败。
+ */
+async function reprocessWriteback(): Promise<void> {
+  if (reWriting.value) return;
+  reWriting.value = true;
+  try {
+    const scan = reScan.value ?? scanVarProcessing();
+    reScan.value = scan;
+    if (!scan.commandFloors.length) {
+      toast('没有存有变量命令的楼层可重放', 'info');
+      return;
+    }
+    await recomputeMvuFrom(scan.commandFloors[0]);
+    toast('已重新写回变量,结果见「上次写回」', 'success');
+  } catch (e) {
+    console.warn('[柏宝书] 重新写回变量失败', e);
+    toast('重新写回变量失败,详见诊断日志', 'error');
+  } finally {
+    reWriting.value = false;
+  }
+}
+
+/** 单楼重摘(消耗一次副 API 额度):重新生成该楼摘要与变量命令;失败保留旧摘要 */
+async function regenMissingCommand(floor: number): Promise<void> {
+  if (reBusyFloor.value >= 0) return;
+  reBusyFloor.value = floor;
+  try {
+    const ok = await regenerateFloor(floor);
+    toast(ok ? `第 ${floor} 楼已重摘并写回变量` : `第 ${floor} 楼重摘失败(保留原摘要)`, ok ? 'success' : 'error');
+    runReprocessScan();
+  } catch (e) {
+    console.warn('[柏宝书] 重摘楼层失败', e);
+    toast(`第 ${floor} 楼重摘失败: ${e instanceof Error ? e.message : String(e)}`, 'error');
+  } finally {
+    reBusyFloor.value = -1;
+  }
+}
 /** 当前检测到的变量引擎(变量页提示用;每次渲染现算) */
 function engineHint(): string {
   if (isCardEngineAvailable()) return `当前引擎:角色卡自带变量引擎${cardEngineLabel() ? '（' + cardEngineLabel() + '）' : ''}`;
@@ -532,8 +595,9 @@ function applyImport() {
         </div>
         <template v-if="lastWrite">
           <p class="bbs-modal-hint">{{ lastWriteFloors || '无改动楼层' }} · {{ lastWriteTime }} · {{ lastWrite.mode === 'card' ? '写回正文变量块' : '写入 MVU 变量' }}</p>
-          <div v-if="lastWriteFloorList.length" class="bbs-mvu-lastwrite-actions">
-            <button class="bbs-mini-btn" type="button" title="查看这一轮变量从什么变成了什么" @click="openLastWriteDiff">查看变化</button>
+          <div v-if="lastWriteFloorList.length || lastWrite.reason" class="bbs-mvu-lastwrite-actions">
+            <button v-if="lastWriteFloorList.length" class="bbs-mini-btn" type="button" title="查看这一轮变量从什么变成了什么" @click="openLastWriteDiff">查看变化</button>
+            <button v-if="lastWrite.reason" class="bbs-mini-btn" type="button" :disabled="reWriting" title="把已有楼层的变量命令重放写回一遍(不消耗额度)" @click="reprocessWriteback">重新处理</button>
           </div>
           <pre v-if="lastWriteText" class="bbs-json-view bbs-mvu-preview-body bbs-mvu-lastwrite-body">{{ lastWriteText }}</pre>
           <p v-else class="bbs-modal-hint">上次没有产生变量更新。</p>
@@ -544,6 +608,58 @@ function applyImport() {
           <p class="bbs-modal-hint">{{ engineHint() }}</p>
         </template>
       </div>
+
+      <Collapsible title="重新处理" :open="false">
+        <p class="bbs-modal-hint">有的楼变量没更新成功、事后才发现?这里统一补救。先扫描每一楼的摘要与变量命令,再按情况处理。</p>
+        <div class="bbs-mvu-actions">
+          <button class="bbs-btn bbs-btn-sm" type="button" :disabled="reScanning" @click="runReprocessScan">
+            {{ reScan ? '重新扫描' : '扫描各楼状态' }}
+          </button>
+        </div>
+        <template v-if="reScan">
+          <div class="bbs-repair-row">
+            <div class="bbs-repair-head">
+              <span class="bbs-repair-label">有变量命令</span>
+              <span class="bbs-repair-count" :class="{ ok: reScan.commandFloors.length }">{{ reScan.commandFloors.length }} 楼</span>
+            </div>
+            <p class="bbs-modal-hint">{{ fmtFloors(reScan.commandFloors) || '没有存有变量命令的楼层' }}。</p>
+            <div v-if="reScan.commandFloors.length" class="bbs-mvu-actions">
+              <button class="bbs-btn bbs-btn-primary bbs-btn-sm" type="button" :disabled="reWriting" :title="`把已有命令从第 ${reScan.commandFloors[0]} 楼起重放一遍;幂等,只写有差异的楼层`" @click="reprocessWriteback">
+                {{ reWriting ? '写回中…' : '重新写回变量（不耗额度）' }}
+              </button>
+            </div>
+            <p class="bbs-modal-hint">救两类失败:当时写回被整体跳过(没检测到引擎/接口缺失)、命令包装不规范。单条操作被 MVU 拒绝(如 delta 时路径不存在)重放救不了,看诊断日志定位后用小铅笔手改或重摘。</p>
+          </div>
+          <div v-if="reScan.missingCommand.length" class="bbs-repair-row">
+            <div class="bbs-repair-head">
+              <span class="bbs-repair-label">缺变量命令</span>
+              <span class="bbs-repair-count warn">{{ reScan.missingCommand.length }} 楼</span>
+            </div>
+            <p class="bbs-modal-hint">{{ fmtFloors(reScan.missingCommand) }}:有摘要但当时没生成变量命令(接管没开或模型没输出),重放救不了,只能重摘重新生成。</p>
+            <div class="bbs-repair-chips">
+              <button
+                v-for="f in reScan.missingCommand.slice(0, 10)"
+                :key="f"
+                class="bbs-floor-chip"
+                type="button"
+                :disabled="reBusyFloor >= 0"
+                :title="`重摘第 ${f} 楼,重新生成摘要与变量命令(消耗一次副 API 额度)`"
+                @click="regenMissingCommand(f)"
+              >{{ reBusyFloor === f ? '…' : '#' + f }}</button>
+              <span v-if="reScan.missingCommand.length > 10" class="bbs-modal-hint">其余 {{ reScan.missingCommand.length - 10 }} 楼请到摘要页逐楼处理</span>
+            </div>
+            <p class="bbs-modal-hint">重摘会消耗一次副 API 额度;失败会保留原摘要。</p>
+          </div>
+          <div v-if="reScan.missingLeaf.length" class="bbs-repair-row">
+            <div class="bbs-repair-head">
+              <span class="bbs-repair-label">未摘要</span>
+              <span class="bbs-repair-count warn">{{ reScan.missingLeaf.length }} 楼</span>
+            </div>
+            <p class="bbs-modal-hint">{{ fmtFloors(reScan.missingLeaf) }}:这些楼还没有摘要,自然也没有变量。到摘要页用「批量补摘」或逐楼补摘补齐(消耗 API 额度)。</p>
+          </div>
+          <p v-if="!reScan.totalAi" class="bbs-modal-hint">当前聊天还没有 AI 楼。</p>
+        </template>
+      </Collapsible>
 
       <Collapsible :title="'接管设置 · ' + (mvuTakeoverOn ? '已开启' : '未开启')" :open="false">
         <label class="bbs-mvu-row">
@@ -948,6 +1064,69 @@ function applyImport() {
   margin: 6px 0 0;
   white-space: pre-wrap;
   word-break: break-word;
+}
+/* —— 重新处理 —— */
+.bbs-repair-row {
+  border: 1px solid var(--bbs-line);
+  border-radius: var(--bbs-radius);
+  background: var(--bbs-surface-2);
+  padding: 8px 12px;
+  margin: 6px 0;
+}
+.bbs-repair-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bbs-repair-label {
+  font-size: 0.88em;
+  font-weight: 600;
+}
+.bbs-repair-count {
+  font-size: 0.8em;
+  padding: 1px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--bbs-line);
+  opacity: 0.8;
+  white-space: nowrap;
+}
+.bbs-repair-count.ok {
+  border-color: var(--bbs-accent);
+  color: var(--bbs-accent);
+  opacity: 1;
+}
+.bbs-repair-count.warn {
+  border-color: var(--bbs-warning, #c47f17);
+  color: var(--bbs-warning, #c47f17);
+  opacity: 1;
+}
+.bbs-repair-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin: 6px 0 2px;
+}
+.bbs-floor-chip {
+  min-width: 34px;
+  padding: 2px 8px;
+  font-size: 0.82em;
+  text-align: center;
+  border: 1px solid var(--bbs-line);
+  border-radius: 999px;
+  background: var(--bbs-surface);
+  color: var(--bbs-text);
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+.bbs-floor-chip:hover:not(:disabled) {
+  border-color: var(--bbs-accent);
+  color: var(--bbs-accent);
+}
+.bbs-floor-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 .bbs-mvu-panel {
   display: flex;

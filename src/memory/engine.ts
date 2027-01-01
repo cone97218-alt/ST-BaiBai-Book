@@ -14,7 +14,7 @@ import { buildBatchSummaryPrompt, buildBatchThinking, buildCharCardSystem, build
 import { clampToTimeTags, cleanBody, parseTimeRange, syncTimeTagRegex, writeItemLogTag, writeVarLogTag } from './timeTag';
 import { renderSourceHints, type SourceExcerpt } from './sourceHints';
 import { filterDeltaByModules } from './promptModules';
-import { clearMvuManualFlag, collectMvuRulesText, readMvuStatDataBeforeFloor, recomputeMvuFrom, seedMvuFloorIfMissing } from './mvuSync';
+import { clearMvuManualFlag, collectMvuRulesText, mvuLeafCommandAt, readMvuStatDataBeforeFloor, recomputeMvuFrom, seedMvuFloorIfMissing } from './mvuSync';
 import { memory, recomputeDerived, scheduleLeafFlush } from './store';
 import type { LeafExtra, SummaryDelta } from './types';
 import { scheduleVectorIndex } from './vector';
@@ -1696,6 +1696,42 @@ export function coveredSet(chat: STMessage[]): Set<number> {
     // 待摘要 AI 楼(无有效叶子):段不前进,等它被摘后再覆盖
   }
   return covered;
+}
+
+/* ============ 重新处理:扫描各楼的变量处理状态 ============ */
+
+export interface VarReprocessScan {
+  /** AI 楼总数(不含番外) */
+  totalAi: number;
+  /** 无有效摘要(未摘要/已陈旧)的楼层:先去摘要页补摘 */
+  missingLeaf: number[];
+  /** 有摘要但没有变量命令的楼层(当时没生成 mvu_update):重放救不了,只能重摘 */
+  missingCommand: number[];
+  /** 存有变量命令的楼层:可本地重放写回 */
+  commandFloors: number[];
+  /** 最新 AI 楼(无 AI 楼时为 -1) */
+  lastAi: number;
+}
+
+/**
+ * 扫描当前聊天每一楼的变量处理状态(重新处理入口用):
+ * 把 AI 楼分成「未摘要 / 缺变量命令 / 有变量命令」三组,分组判断与生成拦截同口径
+ * (pendingAiFloors = 无有效叶子,含导入范围豁免)。
+ */
+export function scanVarProcessing(): VarReprocessScan {
+  const ctx = getContext();
+  const chat = ctx?.chat ?? [];
+  const scan: VarReprocessScan = { totalAi: 0, missingLeaf: [], missingCommand: [], commandFloors: [], lastAi: -1 };
+  const pending = new Set(pendingAiFloors(chat));
+  for (let i = 0; i < chat.length; i++) {
+    if (!isAiFloor(chat[i])) continue;
+    scan.totalAi += 1;
+    scan.lastAi = i;
+    if (pending.has(i)) scan.missingLeaf.push(i);
+    else if (mvuLeafCommandAt(i)) scan.commandFloors.push(i);
+    else scan.missingCommand.push(i);
+  }
+  return scan;
 }
 
 /** 某层级触发压缩所需的阈值:L0→L1、L1→L2、L2+ 分开控制,避免高层长文本按 7 条堆积。 */

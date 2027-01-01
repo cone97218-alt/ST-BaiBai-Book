@@ -4,7 +4,7 @@ import * as settings from '@/api/settings';
 import * as context from '@/st/context';
 import type { STContext, STMessage } from '@/st/context';
 import * as notices from '@/st/toast';
-import { batchBackfill, checkResummary, currentSummaryPromise, handleGenerationIntercept, openingPendingFloor, planBatches, summarizeFloor, summarizeSelected } from './engine';
+import { batchBackfill, checkResummary, currentSummaryPromise, handleGenerationIntercept, openingPendingFloor, planBatches, scanVarProcessing, summarizeFloor, summarizeSelected } from './engine';
 import { buildBatchThinking, buildResummaryPrompt, buildSummaryThinking, RESUMMARY_THINKING_CHECKLIST, SUMMARY_OUTPUT_PROTOCOL } from './prompts';
 
 /** 新提示词的成文顺序段落标记(替代旧 RULE_SUMMARY_COMPOSITION 常量)。 */
@@ -571,5 +571,36 @@ describe.each(['automatic', 'manual'] as const)('compression audit output (%s)',
 
     expect(await compress(ids)).toBe(0);
     expect(memory.summaries).toHaveLength(0);
+  });
+});
+
+describe('scanVarProcessing', () => {
+  it('splits AI floors into missing-leaf / missing-command / command groups', () => {
+    const commandLeaf = { ...leaf(), delta: { mvuUpdate: "_.set('gold', 10);" } as LeafExtra['delta'] };
+    const chat: STMessage[] = [
+      message(false, { extra: { bbs_leaf: commandLeaf } }), // 有摘要有命令
+      message(false, { extra: { bbs_leaf: leaf() } }), // 有摘要无命令
+      message(true), // 用户楼:不计入
+      message(false, { extra: { bbs_omit: true } } as Partial<STMessage>), // 番外楼:不计入
+      message(false), // 未摘要
+    ];
+    useChat(chat);
+
+    const scan = scanVarProcessing();
+    expect(scan.totalAi).toBe(3);
+    expect(scan.commandFloors).toEqual([0]);
+    expect(scan.missingCommand).toEqual([1]);
+    expect(scan.missingLeaf).toEqual([4]);
+    expect(scan.lastAi).toBe(4);
+  });
+
+  it('returns empty groups for an empty chat', () => {
+    useChat([]);
+    const scan = scanVarProcessing();
+    expect(scan.totalAi).toBe(0);
+    expect(scan.lastAi).toBe(-1);
+    expect(scan.missingLeaf).toEqual([]);
+    expect(scan.missingCommand).toEqual([]);
+    expect(scan.commandFloors).toEqual([]);
   });
 });
